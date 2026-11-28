@@ -221,20 +221,41 @@ uint64_t bn_to_u64(const bn_t *a)
     return v;
 }
 
+/* r = a + b. A carry out of limb BN_MAX_LIMBS-1 is dropped (mod 2^4352). */
 void bn_add(bn_t *r, const bn_t *a, const bn_t *b)
 {
-    (void)r;
-    (void)a;
-    (void)b;
-    /* TODO */
+    size_t n = a->n > b->n ? a->n : b->n;
+    uint64_t carry = 0;
+    /* Same-index read-before-write, so in-place aliasing is safe. */
+    for (size_t i = 0; i < n; i++) {
+        uint64_t s = carry;
+        if (i < a->n) s += a->limb[i];
+        if (i < b->n) s += b->limb[i];
+        r->limb[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+    if (carry && n < BN_MAX_LIMBS)
+        r->limb[n++] = (uint32_t)carry;
+    r->n = n;
+    bn_norm(r);
 }
 
+/* r = a - b. Returns -1 and leaves r unchanged if a < b. */
 int bn_sub(bn_t *r, const bn_t *a, const bn_t *b)
 {
-    (void)r;
-    (void)a;
-    (void)b;
-    return -1; /* TODO: not implemented */
+    if (bn_cmp(a, b) < 0)
+        return -1;
+    size_t n = a->n;
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t d = (uint64_t)a->limb[i] - borrow;
+        if (i < b->n) d -= b->limb[i];
+        r->limb[i] = (uint32_t)d;
+        borrow = (d >> 32) & 1u; /* wrapped below zero */
+    }
+    r->n = n;
+    bn_norm(r);
+    return 0;
 }
 
 void bn_mul(bn_t *r, const bn_t *a, const bn_t *b)
@@ -262,20 +283,56 @@ int bn_mod(bn_t *r, const bn_t *a, const bn_t *m)
     return -1; /* TODO: not implemented */
 }
 
+/* r = a << k. Bits shifted past BN_MAX_LIMBS limbs are dropped. */
 void bn_shl(bn_t *r, const bn_t *a, size_t k)
 {
-    (void)r;
-    (void)a;
-    (void)k;
-    /* TODO */
+    bn_t t;
+    size_t ls = k / 32;
+    unsigned bs = (unsigned)(k % 32);
+    if (a->n == 0 || ls >= BN_MAX_LIMBS) {
+        bn_zero(r);
+        return;
+    }
+    size_t n = a->n + ls + 1;
+    if (n > BN_MAX_LIMBS)
+        n = BN_MAX_LIMBS;
+    for (size_t i = 0; i < n; i++) {
+        /* t[i] takes bits from a[i-ls] and a[i-ls-1] */
+        uint32_t v = 0;
+        if (i >= ls) {
+            size_t j = i - ls;
+            if (j < a->n)
+                v = a->limb[j] << bs;
+            if (bs && j >= 1 && j - 1 < a->n)
+                v |= a->limb[j - 1] >> (32 - bs);
+        }
+        t.limb[i] = v;
+    }
+    t.n = n;
+    bn_norm(&t);
+    bn_copy(r, &t);
 }
 
+/* r = a >> k (floor division by 2^k). */
 void bn_shr(bn_t *r, const bn_t *a, size_t k)
 {
-    (void)r;
-    (void)a;
-    (void)k;
-    /* TODO */
+    bn_t t;
+    size_t ls = k / 32;
+    unsigned bs = (unsigned)(k % 32);
+    if (ls >= a->n) {
+        bn_zero(r);
+        return;
+    }
+    size_t n = a->n - ls;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t v = a->limb[i + ls] >> bs;
+        if (bs && i + ls + 1 < a->n)
+            v |= a->limb[i + ls + 1] << (32 - bs);
+        t.limb[i] = v;
+    }
+    t.n = n;
+    bn_norm(&t);
+    bn_copy(r, &t);
 }
 
 void bn_gcd(bn_t *g, const bn_t *a, const bn_t *b)
