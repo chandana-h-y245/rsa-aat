@@ -638,13 +638,38 @@ void bn_iroot(bn_t *r, const bn_t *a, unsigned k)
     bn_copy(r, &x);
 }
 
+/* r = base^exp mod m.
+ *
+ * !!! INTENTIONALLY LEAKY — DO NOT USE FOR REAL KEYS !!!
+ * Plain left-to-right square-and-multiply: one square per exponent bit,
+ * plus a multiply ONLY when the bit is 1. Running time therefore depends
+ * on the Hamming weight and bit pattern of exp (and the reductions depend
+ * on the operand values). This is deliberate: it is the target of the
+ * Kocher timing attack in src/attacks/timing.c. The countermeasure is
+ * bn_modexp_ladder() in montgomery.c.
+ *
+ * Products are formed with bn_mul, so m may be at most BN_MAX_LIMBS/2 = 68
+ * limbs (2176 bits). m == 0 gives r = 0; m == 1 gives r = 0. */
 void bn_modexp(bn_t *r, const bn_t *base, const bn_t *exp, const bn_t *m)
 {
-    (void)r;
-    (void)base;
-    (void)exp;
-    (void)m;
-    /* TODO */
+    bn_t acc, b;
+    if (bn_is_zero(m)) {
+        bn_zero(r);
+        return;
+    }
+    bn_mod(&b, base, m);
+    bn_from_u64(&acc, 1);
+    bn_mod(&acc, &acc, m); /* 1 mod m (0 when m == 1) */
+
+    for (size_t i = bn_bits(exp); i-- > 0;) {
+        bn_mul(&acc, &acc, &acc);
+        bn_mod(&acc, &acc, m);
+        if (bn_test_bit(exp, i)) { /* data-dependent branch: the leak */
+            bn_mul(&acc, &acc, &b);
+            bn_mod(&acc, &acc, m);
+        }
+    }
+    bn_copy(r, &acc);
 }
 
 int bn_rand_bits(bn_t *a, size_t bits, int set_top, int set_odd)
