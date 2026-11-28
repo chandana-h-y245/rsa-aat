@@ -258,12 +258,38 @@ int bn_sub(bn_t *r, const bn_t *a, const bn_t *b)
     return 0;
 }
 
+/* r = a * b, schoolbook O(n^2). Each step computes
+ *   t[i+j] + a[i]*b[j] + carry <= (2^32-1) + (2^32-1)^2 + (2^32-1) = 2^64-1
+ * so a uint64_t accumulator never overflows. The full product is formed in
+ * a 2*BN_MAX_LIMBS buffer; limbs past BN_MAX_LIMBS are dropped (mod 2^4352),
+ * so callers must keep a->n + b->n <= BN_MAX_LIMBS for an exact result. */
 void bn_mul(bn_t *r, const bn_t *a, const bn_t *b)
 {
-    (void)r;
-    (void)a;
-    (void)b;
-    /* TODO */
+    uint32_t t[2 * BN_MAX_LIMBS];
+    size_t n = a->n + b->n;
+    if (a->n == 0 || b->n == 0) {
+        bn_zero(r);
+        return;
+    }
+    for (size_t i = 0; i < n; i++)
+        t[i] = 0;
+    for (size_t i = 0; i < a->n; i++) {
+        uint64_t carry = 0;
+        uint64_t ai = a->limb[i];
+        for (size_t j = 0; j < b->n; j++) {
+            uint64_t s = (uint64_t)t[i + j] + ai * b->limb[j] + carry;
+            t[i + j] = (uint32_t)s;
+            carry = s >> 32;
+        }
+        t[i + b->n] = (uint32_t)carry;
+    }
+    if (n > BN_MAX_LIMBS)
+        n = BN_MAX_LIMBS;
+    /* a and b are no longer read, so writing r is safe even if aliased */
+    for (size_t i = 0; i < n; i++)
+        r->limb[i] = t[i];
+    r->n = n;
+    bn_norm(r);
 }
 
 int bn_divmod(bn_t *q, bn_t *r, const bn_t *a, const bn_t *b)
