@@ -672,20 +672,70 @@ void bn_modexp(bn_t *r, const bn_t *base, const bn_t *exp, const bn_t *m)
     bn_copy(r, &acc);
 }
 
-int bn_rand_bits(bn_t *a, size_t bits, int set_top, int set_odd)
+/* Fill buf with len bytes from /dev/urandom. 0 ok, -1 on failure. */
+static int read_urandom(uint8_t *buf, size_t len)
 {
-    (void)a;
-    (void)bits;
-    (void)set_top;
-    (void)set_odd;
-    return -1; /* TODO: not implemented */
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f)
+        return -1;
+    setvbuf(f, NULL, _IONBF, 0); /* don't read-ahead more entropy than needed */
+    size_t got = fread(buf, 1, len, f);
+    fclose(f);
+    return got == len ? 0 : -1;
 }
 
+/* a = uniform random integer below 2^bits, from /dev/urandom.
+ * set_top forces bit bits-1 (so bn_bits(a) == bits); set_odd forces bit 0.
+ * Returns -1 (a unchanged) if bits > 32*BN_MAX_LIMBS or the read fails.
+ * bits == 0 gives a = 0. */
+int bn_rand_bits(bn_t *a, size_t bits, int set_top, int set_odd)
+{
+    if (bits > (size_t)BN_MAX_LIMBS * 32)
+        return -1;
+    if (bits == 0) {
+        bn_zero(a);
+        return 0;
+    }
+    bn_t t;
+    size_t nl = (bits + 31) / 32;
+    uint8_t buf[BN_MAX_LIMBS * 4];
+    if (read_urandom(buf, nl * 4) != 0)
+        return -1;
+    for (size_t i = 0; i < nl; i++)
+        t.limb[i] = (uint32_t)buf[4 * i] | (uint32_t)buf[4 * i + 1] << 8 |
+                    (uint32_t)buf[4 * i + 2] << 16 | (uint32_t)buf[4 * i + 3] << 24;
+    for (size_t i = 0; i < nl * 4; i++)
+        buf[i] = 0; /* don't leave key material on the stack */
+    unsigned top = (unsigned)(bits % 32);
+    if (top)
+        t.limb[nl - 1] &= ((uint32_t)1 << top) - 1;
+    if (set_top)
+        t.limb[(bits - 1) / 32] |= (uint32_t)1 << ((bits - 1) % 32);
+    if (set_odd)
+        t.limb[0] |= 1u;
+    t.n = nl;
+    bn_norm(&t);
+    bn_copy(a, &t);
+    return 0;
+}
+
+/* a = uniform random integer with lo <= a < hi, by rejection sampling:
+ * draw bn_bits(hi - lo) random bits until the draw is < hi - lo (expected
+ * fewer than 2 draws). Returns -1 (a unchanged) if lo >= hi or on a
+ * read failure. */
 int bn_rand_range(bn_t *a, const bn_t *lo, const bn_t *hi)
 {
-    (void)a;
-    (void)lo;
-    (void)hi;
-    return -1; /* TODO: not implemented */
+    bn_t span, t;
+    if (bn_cmp(lo, hi) >= 0)
+        return -1;
+    bn_sub(&span, hi, lo);
+    size_t bits = bn_bits(&span);
+    do {
+        if (bn_rand_bits(&t, bits, 0, 0) != 0)
+            return -1;
+    } while (bn_cmp(&t, &span) >= 0);
+    bn_add(&t, &t, lo);
+    bn_copy(a, &t);
+    return 0;
 }
 
