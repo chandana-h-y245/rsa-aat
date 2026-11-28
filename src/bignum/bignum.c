@@ -292,21 +292,126 @@ void bn_mul(bn_t *r, const bn_t *a, const bn_t *b)
     bn_norm(r);
 }
 
+/* q = a / b, r = a % b (q or r may be NULL). Returns -1 if b == 0.
+ *
+ * Knuth, TAOCP Vol. 2, 4.3.1, Algorithm D, with base 2^32:
+ *   D1 normalise: shift so the divisor's top limb has its high bit set;
+ *      the dividend gains one extra limb.
+ *   D3 estimate q-hat = (u[j+n]*B + u[j+n-1]) / v[n-1] and correct it with
+ *      the second divisor limb; after this q-hat is at most 1 too large.
+ *   D4 multiply-and-subtract q-hat * v from u[j..j+n].
+ *   D6 if that went negative, decrement q-hat and add v back once.
+ *   D8 un-normalise the remainder.
+ * A single-limb divisor takes a simple short-division fast path. */
 int bn_divmod(bn_t *q, bn_t *r, const bn_t *a, const bn_t *b)
 {
-    (void)q;
-    (void)r;
-    (void)a;
-    (void)b;
-    return -1; /* TODO: not implemented */
+    if (b->n == 0)
+        return -1;
+
+    bn_t qt, rt;
+
+    if (bn_cmp(a, b) < 0) {
+        bn_copy(&rt, a);
+        bn_zero(&qt);
+    } else if (b->n == 1) {
+        /* short division */
+        uint64_t d = b->limb[0], rem = 0;
+        for (size_t i = a->n; i-- > 0;) {
+            uint64_t cur = (rem << 32) | a->limb[i];
+            qt.limb[i] = (uint32_t)(cur / d);
+            rem = cur % d;
+        }
+        qt.n = a->n;
+        bn_norm(&qt);
+        bn_from_u64(&rt, rem);
+    } else {
+        size_t n = b->n, m = a->n - b->n;
+        uint32_t u[BN_MAX_LIMBS + 1], v[BN_MAX_LIMBS];
+
+        /* D1: normalise */
+        unsigned s = 32 - limb_bits(b->limb[n - 1]);
+        if (s) {
+            for (size_t i = n - 1; i > 0; i--)
+                v[i] = (b->limb[i] << s) | (b->limb[i - 1] >> (32 - s));
+            v[0] = b->limb[0] << s;
+            u[a->n] = a->limb[a->n - 1] >> (32 - s);
+            for (size_t i = a->n - 1; i > 0; i--)
+                u[i] = (a->limb[i] << s) | (a->limb[i - 1] >> (32 - s));
+            u[0] = a->limb[0] << s;
+        } else {
+            for (size_t i = 0; i < n; i++)
+                v[i] = b->limb[i];
+            for (size_t i = 0; i < a->n; i++)
+                u[i] = a->limb[i];
+            u[a->n] = 0;
+        }
+
+        const uint64_t B = (uint64_t)1 << 32;
+        for (size_t j = m + 1; j-- > 0;) {
+            /* D3: estimate q-hat from the top two limbs */
+            uint64_t num = ((uint64_t)u[j + n] << 32) | u[j + n - 1];
+            uint64_t qhat = num / v[n - 1];
+            uint64_t rhat = num % v[n - 1];
+            /* at most two corrections (Knuth's Theorem B) */
+            while (qhat >= B ||
+                   qhat * v[n - 2] > ((rhat << 32) | u[j + n - 2])) {
+                qhat--;
+                rhat += v[n - 1];
+                if (rhat >= B)
+                    break;
+            }
+
+            /* D4: u[j..j+n] -= qhat * v */
+            uint64_t carry = 0, borrow = 0;
+            for (size_t i = 0; i < n; i++) {
+                uint64_t p = qhat * v[i] + carry;
+                carry = p >> 32;
+                uint64_t t = (uint64_t)u[i + j] - (uint32_t)p - borrow;
+                u[i + j] = (uint32_t)t;
+                borrow = (t >> 32) & 1u;
+            }
+            uint64_t t = (uint64_t)u[j + n] - carry - borrow;
+            u[j + n] = (uint32_t)t;
+            borrow = (t >> 32) & 1u;
+
+            /* D5/D6: went negative -> q-hat was one too large, add back */
+            if (borrow) {
+                qhat--;
+                uint64_t c = 0;
+                for (size_t i = 0; i < n; i++) {
+                    uint64_t sum = (uint64_t)u[i + j] + v[i] + c;
+                    u[i + j] = (uint32_t)sum;
+                    c = sum >> 32;
+                }
+                u[j + n] = (uint32_t)((uint64_t)u[j + n] + c); /* carry cancels the borrow */
+            }
+            qt.limb[j] = (uint32_t)qhat;
+        }
+        qt.n = m + 1;
+        bn_norm(&qt);
+
+        /* D8: remainder = u[0..n-1] >> s */
+        for (size_t i = 0; i < n; i++) {
+            uint32_t w = u[i] >> s;
+            if (s)
+                w |= u[i + 1] << (32 - s);
+            rt.limb[i] = w;
+        }
+        rt.n = n;
+        bn_norm(&rt);
+    }
+
+    if (q)
+        bn_copy(q, &qt);
+    if (r)
+        bn_copy(r, &rt);
+    return 0;
 }
 
+/* r = a mod m. Returns -1 if m == 0. */
 int bn_mod(bn_t *r, const bn_t *a, const bn_t *m)
 {
-    (void)r;
-    (void)a;
-    (void)m;
-    return -1; /* TODO: not implemented */
+    return bn_divmod(NULL, r, a, m);
 }
 
 /* r = a << k. Bits shifted past BN_MAX_LIMBS limbs are dropped. */
