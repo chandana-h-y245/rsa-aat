@@ -568,19 +568,74 @@ int bn_modinv(bn_t *r, const bn_t *a, const bn_t *m)
     return 0;
 }
 
+/* r = floor(sqrt(a)) by Newton's method x' = (x + a/x) / 2.
+ * Start at x0 = 2^ceil(bits/2) >= sqrt(a). With floor division the sequence
+ * strictly decreases while x > floor(sqrt(a)), so we stop at the first
+ * step that fails to decrease. */
 void bn_isqrt(bn_t *r, const bn_t *a)
 {
-    (void)r;
-    (void)a;
-    /* TODO */
+    bn_t x, y, t;
+    if (bn_is_zero(a)) {
+        bn_zero(r);
+        return;
+    }
+    bn_from_u64(&x, 1);
+    bn_shl(&x, &x, (bn_bits(a) + 1) / 2);
+    for (;;) {
+        bn_divmod(&t, NULL, a, &x);
+        bn_add(&y, &x, &t);
+        bn_shr(&y, &y, 1);
+        if (bn_cmp(&y, &x) >= 0)
+            break;
+        bn_copy(&x, &y);
+    }
+    bn_copy(r, &x);
 }
 
+/* r = floor(a^(1/k)), exact, by integer Newton iteration
+ *   x' = ((k-1)*x + a / x^(k-1)) / k
+ * from x0 = 2^ceil(bits/k) >= a^(1/k); stop when x stops decreasing.
+ * x^(k-1) is built with an overflow guard: once it exceeds a, a / x^(k-1)
+ * is 0 and the power need not be finished. k == 0 gives r = 0. */
 void bn_iroot(bn_t *r, const bn_t *a, unsigned k)
 {
-    (void)r;
-    (void)a;
-    (void)k;
-    /* TODO */
+    bn_t x, y, p, t, kk, km1;
+    if (k == 0 || bn_is_zero(a)) {
+        bn_zero(r);
+        return;
+    }
+    if (k == 1) {
+        bn_copy(r, a);
+        return;
+    }
+    bn_from_u64(&kk, k);
+    bn_from_u64(&km1, k - 1);
+    bn_from_u64(&x, 1);
+    bn_shl(&x, &x, (bn_bits(a) + k - 1) / k);
+    for (;;) {
+        /* p = x^(k-1), or "too big" (> a) */
+        int big = 0;
+        bn_from_u64(&p, 1);
+        bn_divmod(&t, NULL, a, &x); /* t = floor(a / x) */
+        for (unsigned i = 0; i + 1 < k; i++) {
+            if (bn_cmp(&p, &t) > 0) { /* p*x > a */
+                big = 1;
+                break;
+            }
+            bn_mul(&p, &p, &x); /* <= a, so it fits */
+        }
+        if (big || bn_cmp(&p, a) > 0)
+            bn_zero(&t);
+        else
+            bn_divmod(&t, NULL, a, &p);
+        bn_mul(&y, &x, &km1);
+        bn_add(&y, &y, &t);
+        bn_divmod(&y, NULL, &y, &kk);
+        if (bn_cmp(&y, &x) >= 0)
+            break;
+        bn_copy(&x, &y);
+    }
+    bn_copy(r, &x);
 }
 
 void bn_modexp(bn_t *r, const bn_t *base, const bn_t *exp, const bn_t *m)
