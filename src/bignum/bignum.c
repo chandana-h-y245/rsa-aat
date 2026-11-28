@@ -1,94 +1,224 @@
 /* bignum.c — OWNER: Yashas G S
- * STUB: replace each body. Keep signatures identical to include/bignum.h. */
+ *
+ * Fixed-capacity arbitrary-precision unsigned integers.
+ * Representation: 32-bit limbs, little-endian, a->n = number of used limbs,
+ * always normalised (no leading zero limbs, zero has n == 0). Limbs at
+ * index >= n are never read, so they may hold garbage.
+ *
+ * Every function allows its output to alias any input: results are built
+ * in local temporaries and copied out at the end.
+ *
+ * Capacity: BN_MAX_LIMBS = 136 limbs (4352 bits). Results that would not
+ * fit are truncated modulo 2^4352; see the per-function comments.
+ *
+ * C11 + libc only. Limb arithmetic uses uint64_t intermediates.
+ */
 #include "bignum.h"
+
+#include <stdio.h>
+
+/* ------------------------------------------------------------------ */
+/* internal helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Strip leading zero limbs so that zero has n == 0. */
+static void bn_norm(bn_t *a)
+{
+    while (a->n > 0 && a->limb[a->n - 1] == 0)
+        a->n--;
+}
+
+/* Number of significant bits in a single limb (0 for 0). */
+static unsigned limb_bits(uint32_t x)
+{
+    unsigned b = 0;
+    while (x) {
+        b++;
+        x >>= 1;
+    }
+    return b;
+}
+
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* construction / conversion                                            */
+/* ------------------------------------------------------------------ */
 
 void bn_zero(bn_t *a)
 {
-    (void)a;
-    /* TODO */
+    a->n = 0;
 }
 
 void bn_from_u64(bn_t *a, uint64_t v)
 {
-    (void)a;
-    (void)v;
-    /* TODO */
+    a->limb[0] = (uint32_t)v;
+    a->limb[1] = (uint32_t)(v >> 32);
+    a->n = 2;
+    bn_norm(a);
 }
 
+/* Accepts [0x|0X]?[0-9a-fA-F]+. Leading zeros are allowed. On error a is
+ * left unchanged. Fails if the value does not fit in BN_MAX_LIMBS limbs. */
 int bn_from_hex(bn_t *a, const char *hex)
 {
-    (void)a;
-    (void)hex;
-    return -1; /* TODO: not implemented */
+    if (!hex)
+        return -1;
+    if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X'))
+        hex += 2;
+
+    size_t len = 0;
+    while (hex[len]) {
+        if (hex_val(hex[len]) < 0)
+            return -1;
+        len++;
+    }
+    if (len == 0)
+        return -1;
+
+    /* skip leading zeros so they never count against capacity */
+    while (len > 1 && hex[0] == '0') {
+        hex++;
+        len--;
+    }
+    if (len > (size_t)BN_MAX_LIMBS * 8)
+        return -1;
+
+    bn_t t;
+    t.n = (len + 7) / 8;
+    for (size_t i = 0; i < t.n; i++)
+        t.limb[i] = 0;
+    for (size_t i = 0; i < len; i++) {
+        /* i-th digit counting from the least significant end */
+        uint32_t d = (uint32_t)hex_val(hex[len - 1 - i]);
+        t.limb[i / 8] |= d << (4 * (i % 8));
+    }
+    bn_norm(&t);
+    bn_copy(a, &t);
+    return 0;
 }
 
+/* Lowercase, no leading zeros, "0" for zero (matches Python format(x, "x")). */
 int bn_to_hex(const bn_t *a, char *out, size_t cap)
 {
-    (void)a;
-    (void)out;
-    (void)cap;
-    return -1; /* TODO: not implemented */
+    static const char digits[] = "0123456789abcdef";
+    if (!out)
+        return -1;
+    if (a->n == 0) {
+        if (cap < 2)
+            return -1;
+        out[0] = '0';
+        out[1] = '\0';
+        return 0;
+    }
+    size_t nd = ((size_t)a->n - 1) * 8 + (limb_bits(a->limb[a->n - 1]) + 3) / 4;
+    if (cap < nd + 1)
+        return -1;
+    for (size_t i = 0; i < nd; i++) {
+        uint32_t d = (a->limb[i / 8] >> (4 * (i % 8))) & 0xF;
+        out[nd - 1 - i] = digits[d];
+    }
+    out[nd] = '\0';
+    return 0;
 }
 
+/* Big-endian bytes. If the value exceeds BN_MAX_LIMBS limbs only the low
+ * BN_MAX_LIMBS*4 bytes are kept (i.e. the value is taken mod 2^4352). */
 void bn_from_bytes(bn_t *a, const uint8_t *buf, size_t len)
 {
-    (void)a;
-    (void)buf;
-    (void)len;
-    /* TODO */
+    bn_t t;
+    size_t maxb = (size_t)BN_MAX_LIMBS * 4;
+    if (len > maxb) {
+        buf += len - maxb;
+        len = maxb;
+    }
+    t.n = (len + 3) / 4;
+    for (size_t i = 0; i < t.n; i++)
+        t.limb[i] = 0;
+    for (size_t i = 0; i < len; i++) {
+        /* i-th byte from the least significant end */
+        t.limb[i / 4] |= (uint32_t)buf[len - 1 - i] << (8 * (i % 4));
+    }
+    bn_norm(&t);
+    bn_copy(a, &t);
 }
 
+/* Big-endian, left-padded with zeros to exactly len bytes. -1 if a does
+ * not fit in len bytes. */
 int bn_to_bytes(const bn_t *a, uint8_t *buf, size_t len)
 {
-    (void)a;
-    (void)buf;
-    (void)len;
-    return -1; /* TODO: not implemented */
+    size_t need = (bn_bits(a) + 7) / 8;
+    if (need > len)
+        return -1;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t v = 0;
+        if (i < need)
+            v = (uint8_t)(a->limb[i / 4] >> (8 * (i % 4)));
+        buf[len - 1 - i] = v;
+    }
+    return 0;
 }
 
 void bn_copy(bn_t *dst, const bn_t *src)
 {
-    (void)dst;
-    (void)src;
-    /* TODO */
+    if (dst == src)
+        return;
+    for (size_t i = 0; i < src->n; i++)
+        dst->limb[i] = src->limb[i];
+    dst->n = src->n;
 }
+
+/* ------------------------------------------------------------------ */
+/* inspection                                                           */
+/* ------------------------------------------------------------------ */
 
 int bn_cmp(const bn_t *a, const bn_t *b)
 {
-    (void)a;
-    (void)b;
-    return -1; /* TODO: not implemented */
+    if (a->n != b->n)
+        return a->n > b->n ? 1 : -1;
+    for (size_t i = a->n; i-- > 0;) {
+        if (a->limb[i] != b->limb[i])
+            return a->limb[i] > b->limb[i] ? 1 : -1;
+    }
+    return 0;
 }
 
 int bn_is_zero(const bn_t *a)
 {
-    (void)a;
-    return -1; /* TODO: not implemented */
+    return a->n == 0;
 }
 
 int bn_is_odd(const bn_t *a)
 {
-    (void)a;
-    return -1; /* TODO: not implemented */
+    return a->n > 0 && (a->limb[0] & 1u);
 }
 
 size_t bn_bits(const bn_t *a)
 {
-    (void)a;
-    return 0; /* TODO */
+    if (a->n == 0)
+        return 0;
+    return ((size_t)a->n - 1) * 32 + limb_bits(a->limb[a->n - 1]);
 }
 
 int bn_test_bit(const bn_t *a, size_t i)
 {
-    (void)a;
-    (void)i;
-    return -1; /* TODO: not implemented */
+    if (i / 32 >= a->n)
+        return 0;
+    return (int)((a->limb[i / 32] >> (i % 32)) & 1u);
 }
 
 uint64_t bn_to_u64(const bn_t *a)
 {
-    (void)a;
-    return 0; /* TODO */
+    uint64_t v = 0;
+    if (a->n > 0) v = a->limb[0];
+    if (a->n > 1) v |= (uint64_t)a->limb[1] << 32;
+    return v;
 }
 
 void bn_add(bn_t *r, const bn_t *a, const bn_t *b)
