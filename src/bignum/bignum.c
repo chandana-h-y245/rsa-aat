@@ -466,32 +466,106 @@ void bn_shr(bn_t *r, const bn_t *a, size_t k)
     bn_copy(r, &t);
 }
 
+/* g = gcd(a, b) by Euclid's algorithm. gcd(0, 0) = 0. */
 void bn_gcd(bn_t *g, const bn_t *a, const bn_t *b)
 {
-    (void)g;
-    (void)a;
-    (void)b;
-    /* TODO */
+    bn_t x, y, t;
+    bn_copy(&x, a);
+    bn_copy(&y, b);
+    while (!bn_is_zero(&y)) {
+        bn_mod(&t, &x, &y);
+        bn_copy(&x, &y);
+        bn_copy(&y, &t);
+    }
+    bn_copy(g, &x);
 }
 
+/* Signed helper for bn_egcd: *res = old - q * cur, where old and cur are
+ * sign/magnitude pairs (neg = 1 means negative). Zero is never negative. */
+static void signed_sub_mul(bn_t *res, int *res_neg,
+                           const bn_t *old, int old_neg,
+                           const bn_t *q, const bn_t *cur, int cur_neg)
+{
+    bn_t p, t;
+    int neg;
+    bn_mul(&p, q, cur); /* |q * cur|, sign cur_neg */
+    if (old_neg != cur_neg) {
+        bn_add(&t, old, &p); /* opposite signs: magnitudes add */
+        neg = old_neg;
+    } else if (bn_cmp(old, &p) >= 0) {
+        bn_sub(&t, old, &p);
+        neg = old_neg;
+    } else {
+        bn_sub(&t, &p, old);
+        neg = !old_neg;
+    }
+    if (bn_is_zero(&t))
+        neg = 0;
+    bn_copy(res, &t);
+    *res_neg = neg;
+}
+
+/* Extended Euclid: g = gcd(a, b) = a*x + b*y, with signs returned in
+ * *x_neg / *y_neg (1 = negative). Classic iterative form keeping
+ * (r, s, t) with r = a*s + b*t as an invariant. |x| <= b/g and |y| <= a/g,
+ * so all intermediates stay within the inputs' size. Any of x, x_neg, y,
+ * y_neg may be NULL. */
 void bn_egcd(bn_t *g, bn_t *x, int *x_neg, bn_t *y, int *y_neg, const bn_t *a, const bn_t *b)
 {
-    (void)g;
-    (void)x;
-    (void)x_neg;
-    (void)y;
-    (void)y_neg;
-    (void)a;
-    (void)b;
-    /* TODO */
+    bn_t r0, r1, s0, s1, t0, t1, q, tmp;
+    int s0n = 0, s1n = 0, t0n = 0, t1n = 0, tn;
+
+    bn_copy(&r0, a);
+    bn_copy(&r1, b);
+    bn_from_u64(&s0, 1);
+    bn_zero(&s1);
+    bn_zero(&t0);
+    bn_from_u64(&t1, 1);
+
+    while (!bn_is_zero(&r1)) {
+        bn_divmod(&q, &tmp, &r0, &r1);
+        bn_copy(&r0, &r1);
+        bn_copy(&r1, &tmp);
+
+        signed_sub_mul(&tmp, &tn, &s0, s0n, &q, &s1, s1n);
+        bn_copy(&s0, &s1);
+        s0n = s1n;
+        bn_copy(&s1, &tmp);
+        s1n = tn;
+
+        signed_sub_mul(&tmp, &tn, &t0, t0n, &q, &t1, t1n);
+        bn_copy(&t0, &t1);
+        t0n = t1n;
+        bn_copy(&t1, &tmp);
+        t1n = tn;
+    }
+
+    /* a and b are no longer needed; outputs may alias them */
+    if (g) bn_copy(g, &r0);
+    if (x) bn_copy(x, &s0);
+    if (x_neg) *x_neg = s0n;
+    if (y) bn_copy(y, &t0);
+    if (y_neg) *y_neg = t0n;
 }
 
+/* r = a^-1 mod m, in [0, m). Returns -1 (r unchanged) if m == 0 or
+ * gcd(a, m) != 1. */
 int bn_modinv(bn_t *r, const bn_t *a, const bn_t *m)
 {
-    (void)r;
-    (void)a;
-    (void)m;
-    return -1; /* TODO: not implemented */
+    bn_t ar, g, x, one;
+    int xn;
+    if (bn_is_zero(m))
+        return -1;
+    bn_mod(&ar, a, m);
+    bn_egcd(&g, &x, &xn, NULL, NULL, &ar, m);
+    bn_from_u64(&one, 1);
+    if (bn_cmp(&g, &one) != 0)
+        return -1;
+    bn_mod(&x, &x, m);
+    if (xn && !bn_is_zero(&x))
+        bn_sub(&x, m, &x);
+    bn_copy(r, &x);
+    return 0;
 }
 
 void bn_isqrt(bn_t *r, const bn_t *a)
