@@ -5,72 +5,203 @@ open questions. Add to it when you merge something others depend on. Newest stat
 
 ---
 
-## Status — 2026-11-29
+## Status — 2026-11-29 (after PR #4)
 
 | Module | Owner | State |
 |---|---|---|
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
-| `src/attacks/factoring.c` | Chandana | Done on `chandana/factoring`, PR to `main` pending |
-| `src/rsa/rsa.c` | Kushal | Not started |
+| `src/attacks/factoring.c` | Chandana | **Merged** (PR #4) |
+| `src/rsa/rsa.c` | Kushal | Not started: **now the main blocker** |
 | `src/attacks/protocol.c` | Kushal | Not started |
 | `src/attacks/wiener.c` | Prathvin | Not started |
 | `src/rsa/keycheck.c` | Prathvin | Not started |
-| `tests/test_main.c` | Prathvin | Needs `test_key_check`, `test_hastad`, `test_common_modulus`, `test_timing` |
+| `tests/test_main.c` | Prathvin | Needs the tests listed under each person below |
 
-`make test` on `chandana/factoring`: **983 passed, 0 failed, 21 pending**.
+`make test` on `main`: **983 passed, 0 failed, 21 pending**.
 
-- The 20 round-trip tests are pending on `rsa_decrypt_raw` (Kushal).
-- The Wiener test is pending on `atk_wiener` (Prathvin); keygen's `weak_small_d` is ready for it.
+- The 20 round-trip tests are pending on `rsa_encrypt_raw` / `rsa_decrypt_raw` (Kushal).
+- The Wiener test is pending on `atk_wiener` (Prathvin).
 - Fermat and Pollard p − 1 tests pass.
 - "encrypt rejects m >= n" passes only because the `rsa_encrypt_raw` stub returns -1 for
-  everything. It is not a real pass yet.
+  everything. It becomes a real check once encryption is implemented.
 
-Bignum and keygen are on `main`: **branch from `main`** for all new work.
+Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
+git checkout -b <name>/<task>`).
 
 ---
 
-## Action items
+## Rules for every task (definition of done)
 
-**Chandana**
-- [x] Keygen merged (PR #3).
-- [x] `atk_fermat`, `atk_pollard_pm1` on `chandana/factoring`.
-- [ ] Open PR `chandana/factoring` → `main`; needs a reviewer.
-- [ ] With Prathvin: tests that Fermat and Pollard **fail on a hardened key** (README rule:
-      every attack breaks the weak key and fails on the hardened one).
-- [ ] Python references `ref/fermat.py`, `ref/pollard_pm1.py`.
+1. Only edit files you own (CONTRIBUTING). For `tests/test_main.c` see "Adding tests" below.
+2. `make clean && make` with **zero warnings**; `make vectors && make test` with **0 failed**.
+3. Every function returns exactly what its header comment says (attacks: 1 / 0 / -1, and fill
+   `stats` when it is not NULL: `iterations` and `seconds`).
+4. Check the result against Python (big integers) before opening a PR, and keep that Python
+   version in `ref/` (CONTRIBUTING asks for one per module; it is also used in the report).
+5. One small commit per logical step, message like `rsa: CRT decryption`.
+6. Update this file: your row in the status table, your action items, and a short
+   "how to use" section for anything other people call.
+7. Open a PR into `main`.
 
-**Kushal**
-- [ ] `rsa_encrypt_raw`, `rsa_decrypt_raw` (all five modes), `rsa_pad`, `rsa_unpad`.
-      The 20 round-trip tests unblock as soon as decryption works.
-- [ ] `atk_hastad`, `atk_common_modulus`.
-- [ ] Agree with Yashas who writes `RSA_DEC_LADDER_BLIND` (blinding is Yashas's
-      countermeasure in CONTRIBUTING, but the mode lives in `rsa.c`).
+### Adding tests to `tests/test_main.c`
 
-**Prathvin**
-- [ ] `atk_wiener`, `rsa_key_check`.
-- [ ] Decide how teammates add their tests to `tests/test_main.c` (PR against your file, or
-      you write them). Pending: `test_hastad`, `test_common_modulus` (Kushal), `test_timing`
-      (Yashas), `test_key_check` (you).
+The file is Prathvin's. Agreed process: **the owner of a module writes its test function in a
+PR that touches only that function and its call in `main()`**; Prathvin is told and merges or
+comments. Keep each test fast: the whole suite should stay under ~10 s in CI.
 
-**Yashas**
-- [ ] `test_timing`: 64-bit key from `rsa_keygen`, 5000 samples. Attack must recover d
-      against `bn_modexp` and fail against the ladder (~1 s total). Needs Prathvin's OK
-      for `tests/test_main.c`.
-- [ ] Blinding mode — see Kushal's item.
+---
 
-**Everyone**
-- [ ] Every PR needs one teammate review **on GitHub** before merging (CONTRIBUTING).
-      PR #1 was merged with no GitHub review recorded, so record reviews from now on;
-      they are our contribution evidence.
+## Next steps — Kushal (`src/rsa/rsa.c`, `src/attacks/protocol.c`)
 
-**Not assigned yet** (promised in the README)
-- [ ] Python reference implementations under `ref/` (one per module, per CONTRIBUTING).
-- [ ] Cross-check keys/ciphertexts against CrypTool / JCrypTool.
-- [ ] Benchmarks: keygen and decryption time per key size and decryption mode, cost of each
-      countermeasure (needs keygen + all decryption modes).
-- [ ] Report and demo script: weak key → attack → hardened key → attack fails, per attack.
+Highest priority: decryption unblocks 20 tests and every benchmark.
+
+### 1. `rsa_encrypt_raw(c, m, pub)`
+- Return -1 if `m >= n` (`bn_cmp(m, &pub->n) >= 0`).
+- `bn_modexp(c, m, &pub->e, &pub->n)`; return 0. (The exponent is public, so the leaky
+  `bn_modexp` is fine here.)
+
+### 2. `rsa_decrypt_raw(m, c, key, mode)`
+Return -1 if `c >= n` or the mode is unknown. Then:
+
+| Mode | How |
+|---|---|
+| `RSA_DEC_PLAIN` | `bn_modexp(m, c, &key->d, &key->n)`. This is the leaky one that the timing attack targets. |
+| `RSA_DEC_CRT` | `m1 = c^dp mod p`, `m2 = c^dq mod q` (`bn_modexp`). Garner: `h = qinv * (m1 - m2) mod p`, then `m = m2 + h * q`. Keygen stores **p > q** and `qinv = q⁻¹ mod p`. `bn_sub` fails if `m1 < m2`, so compute `(m1 + p - (m2 mod p)) mod p` instead. |
+| `RSA_DEC_CRT_VERIFY` | Do the CRT decryption, then check `m^e mod n == c`. If not, return **-1** and do not output m (Bellcore fault-attack defence: a faulty CRT result leaks a factor). |
+| `RSA_DEC_LADDER` | `bn_mont_init(&ctx, &key->n)`, then `bn_modexp_ladder(m, c, &key->d, bn_bits(&key->n), &ctx)`. Always pass the **modulus** bit length, not `bn_bits(d)`. |
+| `RSA_DEC_LADDER_BLIND` | Pick random `r` in `[2, n)` with `gcd(r, n) = 1` (`bn_rand_range`, `bn_gcd`). `c' = c * r^e mod n`, `m' = ladder(c')`, `m = m' * r⁻¹ mod n` (`bn_modinv`). Coordinate with Yashas, who owns the blinding countermeasure. |
+
+- Products: `bn_mul` then `bn_mod`. Two n-sized numbers fit for n ≤ 2176 bits.
+- Check: the 20 round-trip tests (m = 0, 1, n − 1, 0xC0FFEE × 5 modes) must pass, and all five
+  modes must give the same m for random c at 512, 1024 and 2048 bits.
+
+### 3. `rsa_pad` / `rsa_unpad` (simplified PKCS#1 v1.5 type 2)
+- Layout of `mod_bytes` bytes: `00 02 PS 00 msg`, PS = random **nonzero** bytes,
+  `len(PS) = mod_bytes - 3 - len >= 8` (else return -1). `mod_bytes = (bn_bits(&n) + 7) / 8`.
+- Random bytes: `bn_rand_bits(&t, 8*k, 0, 0)` + `bn_to_bytes(&t, buf, k)`, then redraw any zero
+  byte. Build the block in a byte buffer, then `bn_from_bytes(out, buf, mod_bytes)`.
+- `rsa_unpad`: `bn_to_bytes(in, buf, mod_bytes)` (fails if `in` is too big), require
+  `buf[0] == 0`, `buf[1] == 2`, at least 8 PS bytes, then a `00`. Copy the rest to `msg` if it
+  fits `cap` (else -1), set `*len`. Return the same -1 for every kind of bad padding (do not
+  reveal which check failed: that is a padding oracle).
+- Check: pad then unpad round-trips for lengths 0..`mod_bytes - 11`; two pads of the same
+  message differ; corrupted blocks are rejected.
+
+### 4. `atk_hastad(m, c[3], n[3], stats)` (e = 3, same m, three moduli)
+- Return -1 if any two moduli are not coprime (`bn_gcd`).
+- CRT: `N = n0 n1 n2`; for each i, `Ni = N / ni`, `yi = Ni⁻¹ mod ni` (`bn_modinv`);
+  `x = Σ ci * yi * Ni mod N`. **Size:** reduce `ci * yi mod ni` *before* multiplying by `Ni`,
+  so the largest intermediate is about 3 moduli long.
+- `m = bn_iroot(x, 3)`; return 1 if `m³ == x`, else 0.
+- Demo keys: `rsa_keygen` with `{ .bits = 512, .e = 3 }` three times (not hardened; keygen
+  makes sure 3 is invertible). Moduli up to ~1450 bits only (4352-bit capacity), so use 512
+  or 1024.
+- Countermeasure demo: pad the message with `rsa_pad` separately for each recipient; the CRT
+  value is then not a perfect cube and the attack returns 0. Hardened keygen rejects e = 3
+  outright.
+
+### 5. `atk_common_modulus(m, c1, c2, n, e1, e2, stats)`
+- `bn_egcd(&g, &a, &a_neg, &b, &b_neg, e1, e2)`; return 0 if `g != 1`.
+- `m = c1^a * c2^b mod n`. A negative coefficient means using the inverse: if `a_neg`,
+  replace `c1` by `c1⁻¹ mod n` (`bn_modinv`) and use `|a|`; same for b. (If the inverse does
+  not exist, gcd(c, n) is a factor of n.)
+- Demo keys: `rsa_keygen(&k1, { .bits = 512, .e = 65537 })`, then
+  `rsa_keygen_shared_modulus(&k2, &k1, 65539)`. Do not use e = 3 here (see keygen notes).
+- Countermeasure: unique N per user; with different moduli the attack does not apply.
+
+### 6. Tests (PR touching only these functions in `tests/test_main.c`)
+- `test_hastad`: weak case recovers m; padded case returns 0.
+- `test_common_modulus`: recovers m from two ciphertexts under the shared N.
+
+---
+
+## Next steps — Prathvin (`src/attacks/wiener.c`, `src/rsa/keycheck.c`, `tests/`)
+
+### 1. `atk_wiener(d_out, pub, stats)`
+- Continued-fraction expansion of `e / N` with `bn_divmod` (quotient qi, then swap). Keep the
+  convergents `ki / di` with `h(i) = qi * h(i-1) + h(i-2)` (numerators k, start 0, 1) and the
+  same for denominators d (start 1, 0).
+- For each convergent with `k != 0`: if `(e*d - 1) mod k == 0`, set `phi = (e*d - 1) / k`,
+  `s = N - phi + 1` (skip if `bn_sub` fails), `disc = s² - 4N` (skip if negative). If `disc`
+  is a perfect square (`bn_isqrt` and square it back), d is found: copy it, return 1.
+- Keygen computes **d = e⁻¹ mod φ(N)**, so `e*d - k*φ = 1` holds exactly as Wiener assumes.
+- `stats->iterations` = convergents tried. Return 0 when the expansion ends without success
+  (hardened keys have d > √N).
+- Check: `weak_small_d` keys at 512/1024 bits recover `d == key.d`; hardened keys return 0.
+
+### 2. `rsa_key_check(key, report, cap)`
+Return the bitmask of everything detected and write one line per problem (or
+"no weaknesses found") with `snprintf` into `report`, never past `cap`.
+
+| Flag | Test |
+|---|---|
+| `RSA_WEAK_SMALL_N` | `key->bits < 2048` |
+| `RSA_WEAK_SMALL_D` | `d <= isqrt(N)` (the README rule d > N^(1/2); this also covers Wiener's N^(1/4)/3) |
+| `RSA_WEAK_CLOSE_PQ` | `abs(p − q) <= 2^(bits/2 − 100)` |
+| `RSA_WEAK_SMOOTH_PM1` | trial-divide p − 1 and q − 1 by the primes ≤ 10⁶; flag if what is left is 1 (fully smooth) |
+| `RSA_WEAK_SMALL_E` | `e < 65537` |
+
+- Check: every keygen weak mode sets its flag; a hardened 2048-bit key returns 0; a hardened
+  512-bit key returns only `RSA_WEAK_SMALL_N` (keygen does not enforce size on purpose).
+
+### 3. Tests you own
+- `test_key_check` as above.
+- Hardened-key checks for the attacks (README: every attack breaks the weak key and **fails on
+  the hardened one**): add to `test_wiener` (already there), `test_fermat`
+  (`atk_fermat(&p, &q, &hard.n, 1000000, &st) == 0`, ≈ 0.1 s) and `test_pollard`
+  (`atk_pollard_pm1(&p, &hard.n, 100000, &st) == 0`, ≈ 0.2 s). Use
+  `{ .bits = 512, .e = 65537, .hardened = 1 }`.
+- Review and merge the test PRs from Kushal and Yashas.
+
+---
+
+## Next steps — Yashas (`tests` for timing, blinding)
+
+### 1. `test_timing` (PR touching only this function in `tests/test_main.c`)
+- Key: `rsa_keygen(&k, { .bits = 64, .e = 65537 })`. Oracle context = the key; oracle =
+  time one `bn_modexp(&m, c, &k.d, &k.n)` with `timespec_get` and return nanoseconds.
+- `atk_timing(&d, &pub, oracle, &k, 5000, bn_bits(&k.d), &st)` must return 1 with `d == k.d`.
+- Second oracle with `bn_modexp_ladder(&m, c, &k.d, bn_bits(&k.n), &ctx)`: must not recover d.
+- **CI risk:** GitHub's runners are noisier than our machines. Run it in CI a few times
+  before relying on it; if it flakes, allow up to 3 attempts inside the test, or raise the
+  samples to 10 000.
+
+### 2. Blinding (`RSA_DEC_LADDER_BLIND`)
+- Agree with Kushal who writes it (recipe is in Kushal's table). Either way, add a timing
+  comparison of LADDER vs LADDER_BLIND to the benchmarks.
+
+### 3. Benchmarks (proposed owner: Yashas)
+- Small program or test mode that prints, for 512 / 1024 / 2048 bits: keygen time (normal,
+  hardened), and decryption time per mode (PLAIN, CRT, CRT_VERIFY, LADDER, LADDER_BLIND).
+  This is the "performance cost of each fix" table in the README. Needs Kushal's `rsa.c`.
+  Adding a second `main` needs a Makefile target (see Open questions).
+
+---
+
+## Next steps — Chandana
+
+1. `ref/fermat.py`, `ref/pollard_pm1.py`, `ref/miller_rabin.py` (the Python versions used to
+   test keygen and the factoring attacks).
+2. Hardened-key failure checks for Fermat and Pollard: done by Prathvin in `test_main.c`
+   (above); the behaviour is already verified (hardened keys return 0).
+3. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
+   fails, for every row of the table), once `rsa.c` and the remaining attacks are in.
+
+---
+
+## Open questions for the next call
+
+- **Unassigned work:** CrypTool / JCrypTool cross-check (proposed: Kushal, after `rsa.c`),
+  benchmarks (proposed: Yashas), demo program (proposed: Chandana), report (everyone writes
+  their own sections). Confirm or change.
+- **Second executable:** the Makefile builds every `src/*/*.c` into the test binary, so a demo
+  or benchmark `main()` cannot live in `src/`. Proposal: `demo/` and `bench/` folders with
+  their own `make demo` / `make bench` targets (Makefile change needs team agreement).
+- **Reviews:** PRs #1–#4 were merged without a GitHub review. CONTRIBUTING says one teammate
+  reviews each PR. Decide whether to keep that rule (and record reviews from now on) or update
+  CONTRIBUTING.
 
 ---
 
@@ -160,3 +291,5 @@ Bignum and keygen are on `main`: **branch from `main`** for all new work.
   the Hamming weight). The ladder is unchanged. (Yashas)
 - 2026-11-29: Hardened keygen does not enforce a minimum key size; small N is reported by the
   key checker instead. (Chandana)
+- 2026-11-29: Proposed process for `tests/test_main.c`: module owners add their own test
+  function by PR; Prathvin merges. To be confirmed at the next call.
