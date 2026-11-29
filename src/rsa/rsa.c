@@ -85,6 +85,44 @@ static int decrypt_crt(bn_t *m, const bn_t *c, const rsa_priv *key)
     return 0;
 }
 
+/* Base-blinded constant-time Montgomery ladder decryption:
+ *   pick r in [2, n) with gcd(r, n) = 1
+ *   c' = c * r^e mod n
+ *   m' = (c')^d mod n  (constant-time ladder over modulus bit length)
+ *   m  = m' * r^-1 mod n
+ * Safe when m aliases c. */
+static int decrypt_ladder_blind(bn_t *m, const bn_t *c, const rsa_priv *key)
+{
+    bn_mont_ctx ctx;
+    if (bn_mont_init(&ctx, &key->n) != 0)
+        return -1;
+
+    bn_t one, two, r, g, rinv, tmp, c_blind;
+    bn_from_u64(&one, 1);
+    bn_from_u64(&two, 2);
+    if (bn_cmp(&key->n, &two) <= 0)
+        return -1;
+
+    do {
+        if (bn_rand_range(&r, &two, &key->n) != 0)
+            return -1;
+        bn_gcd(&g, &r, &key->n);
+    } while (bn_cmp(&g, &one) != 0);
+
+    if (bn_modinv(&rinv, &r, &key->n) != 0)
+        return -1;
+
+    bn_modexp(&tmp, &r, &key->e, &key->n);     /* r^e mod n */
+    bn_mul(&tmp, c, &tmp);
+    bn_mod(&c_blind, &tmp, &key->n);            /* c * r^e mod n */
+
+    bn_modexp_ladder(&tmp, &c_blind, &key->d, bn_bits(&key->n), &ctx);
+
+    bn_mul(&tmp, &tmp, &rinv);
+    bn_mod(m, &tmp, &key->n);
+    return 0;
+}
+
 int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mode)
 {
     if (!m || !c || !key || bn_is_zero(&key->n))
@@ -115,6 +153,8 @@ int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mo
         bn_modexp_ladder(m, c, &key->d, bn_bits(&key->n), &ctx);
         return 0;
     }
+    case RSA_DEC_LADDER_BLIND:
+        return decrypt_ladder_blind(m, c, key);
     default:
         return -1;
     }
