@@ -86,6 +86,20 @@ static void test_fermat(void)
     CHECK("fermat factors close p,q", r == 1);
 }
 
+/* ---------- direct factoring (Pollard's rho): small key falls, real key survives ---------- */
+static void test_pollard_rho(void)
+{
+    rsa_priv small, big; bn_t p; atk_stats st;
+    rsa_keygen_cfg cs = { .bits = 64, .e = 65537 }, cb = { .bits = 512, .e = 65537, .hardened = 1 };
+    if (rsa_keygen(&small, &cs) || rsa_keygen(&big, &cb)) { PENDING("pollard rho (keygen)"); return; }
+    int r = atk_pollard_rho(&p, &small.n, 100000000, &st);
+    if (r < 0) { PENDING("atk_pollard_rho"); return; }
+    CHECK("pollard rho factors a 64-bit key",
+          r == 1 && (bn_cmp(&p, &small.p) == 0 || bn_cmp(&p, &small.q) == 0));
+    CHECK("pollard rho does not factor a 512-bit key in 1e5 steps",
+          atk_pollard_rho(&p, &big.n, 100000, &st) == 0);
+}
+
 static void test_pollard(void)
 {
     rsa_priv weak; bn_t p; atk_stats st;
@@ -165,6 +179,7 @@ int main(int argc, char **argv)
     test_rsa_roundtrip();
     test_wiener();
     test_fermat();
+    test_pollard_rho();
     test_pollard();
     test_key_check();
     printf("\n%d passed, %d failed, %d pending\n", pass, fail, pending);
