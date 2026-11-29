@@ -73,11 +73,11 @@ def selftest() -> int:
     assert flags & RSA_WEAK_SMALL_D
     assert flags & RSA_WEAK_SMOOTH_PM1
 
-    p2 = (1 << 1023) + 123456789012345678901234567890123456789
-    q2 = (1 << 1023) + 987654321098765432109876543210987654321
+    p2 = 2 * 1000003 * ((1 << 1002) + 1) + 1
+    q2 = 2 * 1000033 * ((1 << 1002) + 3) + 1
     n2 = p2 * q2
     flags2, rep2 = rsa_key_check(n2, 65537, n2 - 1, p2, q2, bits=2048)
-    assert flags2 == 0 and rep2.strip() == "no weaknesses found"
+    assert flags2 == 0 and rep2.strip() == "no weaknesses found", f"flags2={flags2:#x} rep2={rep2!r}"
 
     print("keycheck.py selftest passed")
     return 0
@@ -99,3 +99,5 @@ if __name__ == "__main__":
         sys.exit(demo())
     print("Usage: python3 ref/keycheck.py --selftest | --demo")
     sys.exit(1)
+
+
