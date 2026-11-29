@@ -182,12 +182,33 @@ Return the bitmask of everything detected and write one line per problem (or
 
 ## Next steps — Chandana
 
-1. `ref/fermat.py`, `ref/pollard_pm1.py`, `ref/miller_rabin.py` (the Python versions used to
-   test keygen and the factoring attacks).
+1. [x] Python references `ref/miller_rabin.py`, `ref/fermat.py`, `ref/pollard_pm1.py`
+   (see "Python references" below).
 2. Hardened-key failure checks for Fermat and Pollard: done by Prathvin in `test_main.c`
    (above); the behaviour is already verified (hardened keys return 0).
-3. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
+3. Proposed: the **direct factoring** attack (README row "key size 256–512 bits"; nothing we
+   have factors an ordinary key, so a general method such as Pollard's rho is needed).
+   To be confirmed at the next call.
+4. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
    fails, for every row of the table), once `rsa.c` and the remaining attacks are in.
+
+### Python references (`ref/`) — how to use them
+
+Standard library only, Python 3. Each file mirrors its C function step for step, with the
+same return codes and the same iteration counts, so a C result can be compared directly.
+
+| File | Mirrors | Run |
+|---|---|---|
+| `ref/miller_rabin.py` | `rsa_is_probable_prime` | `python3 ref/miller_rabin.py 561 0x7fffffff` |
+| `ref/fermat.py` | `atk_fermat` | `python3 ref/fermat.py 0x<n> [max_iter]`, `--demo` |
+| `ref/pollard_pm1.py` | `atk_pollard_pm1` | `python3 ref/pollard_pm1.py 0x<n> [bound]`, `--demo` |
+
+- Every file has `--selftest`. `--demo` shows a weak key being factored and an ordinary key
+  surviving; it is a quick way to explain the attack in the report or to the faculty.
+- Checked against the C code: Miller–Rabin agrees on 4,235 numbers; Fermat on 450 cases and
+  Pollard p − 1 on 55 cases agree exactly, including factors and iteration counts.
+- Write yours the same way (`ref/wiener.py`, `ref/hastad.py`, ...): same steps and return
+  values as your C function, a `--selftest`, and a `--demo` if it helps the presentation.
 
 ---
 
