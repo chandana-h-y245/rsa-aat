@@ -11,31 +11,35 @@ open questions. Add to it when you merge something others depend on. Newest stat
 |---|---|---|
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
-| `src/keygen/keygen.c` | Chandana | Done on `chandana/miller-rabin`, PR to `main` pending |
-| `src/attacks/factoring.c` | Chandana | Not started |
+| `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
+| `src/attacks/factoring.c` | Chandana | Done on `chandana/factoring`, PR to `main` pending |
 | `src/rsa/rsa.c` | Kushal | Not started |
 | `src/attacks/protocol.c` | Kushal | Not started |
 | `src/attacks/wiener.c` | Prathvin | Not started |
 | `src/rsa/keycheck.c` | Prathvin | Not started |
 | `tests/test_main.c` | Prathvin | Needs `test_key_check`, `test_hastad`, `test_common_modulus`, `test_timing` |
 
-`make test` on `chandana/miller-rabin`: **981 passed, 0 failed, 23 pending**.
+`make test` on `chandana/factoring`: **983 passed, 0 failed, 21 pending**.
 
 - The 20 round-trip tests are pending on `rsa_decrypt_raw` (Kushal).
-- Wiener / Fermat / Pollard tests now pending on the attacks themselves (no longer on keygen).
+- The Wiener test is pending on `atk_wiener` (Prathvin); keygen's `weak_small_d` is ready for it.
+- Fermat and Pollard p − 1 tests pass.
 - "encrypt rejects m >= n" passes only because the `rsa_encrypt_raw` stub returns -1 for
   everything. It is not a real pass yet.
 
-Bignum is on `main`: **branch from `main`** for all new work.
+Bignum and keygen are on `main`: **branch from `main`** for all new work.
 
 ---
 
 ## Action items
 
 **Chandana**
-- [ ] Open PR `chandana/miller-rabin` → `main`; needs a reviewer.
-- [ ] `atk_fermat` (uses `bn_isqrt`) and `atk_pollard_pm1` (uses `bn_modexp`, `bn_gcd`) in
-      `src/attacks/factoring.c`.
+- [x] Keygen merged (PR #3).
+- [x] `atk_fermat`, `atk_pollard_pm1` on `chandana/factoring`.
+- [ ] Open PR `chandana/factoring` → `main`; needs a reviewer.
+- [ ] With Prathvin: tests that Fermat and Pollard **fail on a hardened key** (README rule:
+      every attack breaks the weak key and fails on the hardened one).
+- [ ] Python references `ref/fermat.py`, `ref/pollard_pm1.py`.
 
 **Kushal**
 - [ ] `rsa_encrypt_raw`, `rsa_decrypt_raw` (all five modes), `rsa_pad`, `rsa_unpad`.
@@ -131,6 +135,21 @@ Bignum is on `main`: **branch from `main`** for all new work.
 - `rsa_is_probable_prime(n, rounds)`: 1 = probably prime, 0 = composite, -1 = randomness
   failure; `rounds <= 0` means 40. It uses the leaky `bn_modexp`, so prime generation is not
   timing-safe (acceptable for this project, noted in the code).
+
+## Factoring attacks (`atk_fermat`, `atk_pollard_pm1`) — Chandana
+
+- Both return 1 = factored, 0 = not found, -1 = bad input, and fill `stats`
+  (`iterations`, `seconds`) when it is not NULL.
+- `atk_fermat(&p, &q, &n, max_iter, &st)`: on success `p >= q`, `p * q == n`.
+  `iterations` = values of a tried. A `weak_close_pq` key factors in 1 step (even at 2048
+  bits); a hardened 512-bit key survives 10⁶ steps in ≈ 0.1 s. Returns 0 for a prime N.
+- `atk_pollard_pm1(&p, &n, B, &st)`: stage 1 only, B ≤ 2²⁴. On success `p` is *a*
+  nontrivial factor (could be either prime). `iterations` = modular exponentiations by a
+  prime power. Use the same B as the key's `smooth_bound`: a 512-bit `weak_smooth_pm1` key
+  with B = 10⁵ factors in ≈ 0.12 s; a hardened key returns 0 after ≈ 0.19 s.
+  It only finds p if p − 1 is B-**power**smooth (every prime power in p − 1 is ≤ B), which
+  is what keygen's weak mode produces.
+- Both also handle even N (returns the factor 2).
 
 ---
 
