@@ -107,18 +107,38 @@ static void test_wiener(void)
 }
 
 /* ---------- timing attack: leaky decryption breaks, ladder survives ---------- */
+/* High-resolution clock for the timing oracle. timespec_get has nanosecond
+ * resolution on Linux but only microseconds on macOS, which hides the
+ * few-nanosecond signal (the timing test failed on a MacBook Air). On macOS
+ * use mach_absolute_time instead (about 42 ns per tick on Apple Silicon). */
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+static uint64_t oracle_now_ns(void)
+{
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0)
+        mach_timebase_info(&tb);
+    return mach_absolute_time() * tb.numer / tb.denom;
+}
+#else
+static uint64_t oracle_now_ns(void)
+{
+    struct timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+#endif
+
 typedef struct { const rsa_priv *key; rsa_dec_mode mode; } timing_ctx;
 
-/* Oracle: time one real decryption (nanoseconds). */
+/* Oracle: time one real decryption of c (nanoseconds). */
 static uint64_t timing_oracle(const bn_t *c, void *vctx)
 {
     const timing_ctx *t = vctx;
-    struct timespec a, b;
     bn_t m;
-    timespec_get(&a, TIME_UTC);
+    uint64_t a = oracle_now_ns();
     rsa_decrypt_raw(&m, c, t->key, t->mode);
-    timespec_get(&b, TIME_UTC);
-    return (uint64_t)(b.tv_sec - a.tv_sec) * 1000000000u + (uint64_t)(b.tv_nsec - a.tv_nsec);
+    return oracle_now_ns() - a;
 }
 
 static void test_timing(void)
