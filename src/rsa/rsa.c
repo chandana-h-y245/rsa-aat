@@ -98,6 +98,16 @@ int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mo
         return 0;
     case RSA_DEC_CRT:
         return decrypt_crt(m, c, key);
+    case RSA_DEC_CRT_VERIFY: {
+        bn_t cand, check;
+        if (decrypt_crt(&cand, c, key) != 0)
+            return -1;
+        bn_modexp(&check, &cand, &key->e, &key->n);
+        if (bn_cmp(&check, c) != 0)
+            return -1;
+        bn_copy(m, &cand);
+        return 0;
+    }
     default:
         return -1;
     }
