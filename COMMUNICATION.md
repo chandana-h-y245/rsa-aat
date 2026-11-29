@@ -5,7 +5,7 @@ open questions. Add to it when you merge something others depend on. Newest stat
 
 ---
 
-## Status — 2026-11-29 (after `kushal/padding`)
+## Status — 2026-11-29 (after `kushal/padding`, **PR open → main**)
 
 | Module | Owner | State |
 |---|---|---|
@@ -13,19 +13,19 @@ open questions. Add to it when you merge something others depend on. Newest stat
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
 | `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho on `chandana/direct-factoring` |
-| `src/rsa/rsa.c` | Kushal | **On `kushal/padding`**: encrypt, all 5 decrypt modes, padding — waiting for CI green before PR |
-| `src/attacks/protocol.c` | Kushal | Not started |
+| `src/rsa/rsa.c` | Kushal | **PR open** (`kushal/padding`): encrypt, all 5 decrypt modes, padding — CI ✅ green |
+| `src/attacks/protocol.c` | Kushal | Not started (next: `kushal/protocol-attacks` from `main`) |
 | `src/attacks/wiener.c` | Prathvin | Not started |
 | `src/rsa/keycheck.c` | Prathvin | Not started |
-| `tests/test_main.c` | Prathvin | Needs the tests listed under each person below |
+| `tests/test_main.c` | Prathvin | Needs `test_padding`, `test_hastad`, `test_common_modulus` from Kushal (PRs coming) |
 
-`make test` on `main`: **983 passed, 0 failed, 21 pending**.
+`make test` on `kushal/padding` (c865fb4): **1003 passed, 0 failed, 1 pending** (only `atk_wiener`, Prathvin's).
 
-- The 20 round-trip tests are **PASSING** on `kushal/padding` (all 5 decrypt modes implemented; CI confirmation pending).
-- The Wiener test is pending on `atk_wiener` (Prathvin).
-- Fermat and Pollard p − 1 tests pass.
-- "encrypt rejects m >= n" passes only because the `rsa_encrypt_raw` stub returns -1 for
-  everything. It becomes a real check once encryption is implemented.
+- All 20 round-trip tests PASS (m = 0, 1, n − 1, 0xC0FFEE × 5 modes, 512 / 1024 / 2048 bits).
+- 772 C checks, 0 failures; 46 results match Python `pow()`.
+- `RSA_DEC_LADDER_BLIND` is **done** in `rsa.c` (Yashas: no need to implement blinding separately).
+- Corrupted CRT key → wrong output leaks a prime factor; `RSA_DEC_CRT_VERIFY` correctly refuses to output it.
+- The Wiener test is still pending on `atk_wiener` (Prathvin).
 
 Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
 git checkout -b <name>/<task>`).
