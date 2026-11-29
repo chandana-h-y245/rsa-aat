@@ -386,3 +386,6 @@ same return codes and the same iteration counts, so a C result can be compared d
   not with PowerShell `Set-Content` / `echo`, and save as UTF-8.** (Chandana)
 - 2026-11-29: Second executables live outside `src/`: `bench/` with `make bench` (PR #13);
   the demo will follow the same pattern (`demo/`, `make demo`). Merged by Chandana. (Chandana)
+- 2026-11-29: README direct-factoring row changed from "256–512 bits" to "small keys
+  (≈ 64–100 bits here)" (Pollard's rho cannot factor 256–512-bit keys); README also lists
+  `make demo` / `make bench` and the OpenSSL cross-check. (Chandana)
