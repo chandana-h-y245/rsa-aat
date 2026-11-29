@@ -5,7 +5,7 @@ open questions. Add to it when you merge something others depend on. Newest stat
 
 ---
 
-## Status — 2026-11-29 (after PRs #11–#15): all code merged
+## Status — 2026-11-29: all code merged, demo ready
 
 | Module | Owner | State |
 |---|---|---|
@@ -18,6 +18,7 @@ open questions. Add to it when you merge something others depend on. Newest stat
 | `src/attacks/wiener.c` | Prathvin | **Merged** (PR #9) |
 | `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10); encoding fixes (PR #14) |
 | `bench/bench.c` (`make bench`) | Yashas | **Merged** (PR #13): cost of each countermeasure |
+| `demo/demo.c` (`make demo`) + `DEMO.md` | Chandana | Live demo of every attack + presenter's guide |
 | `tests/test_main.c` | Prathvin | Every attack and module has a test |
 
 `make test` on `main`: **1024 passed, 0 failed, 0 pending** (whole suite ≈ 3–4.5 s).
@@ -27,9 +28,12 @@ open questions. Add to it when you merge something others depend on. Newest stat
   team chat; each commit says so. Kushal's attack code is his own commit. Record this in the
   weekly LMS "who did what". **Pull `main` before you continue.**
 - `RSA_DEC_LADDER_BLIND` (blinding) is done in `rsa.c` by Kushal.
-- **What is left:** demo program, Python references for Håstad and common modulus,
-  CrypTool / JCrypTool cross-check, benchmark run on the presentation laptop, report,
-  rehearsals (see "Next steps" below).
+- **Demo:** `make demo` (or `./build/demo --pause` when presenting). **Read `DEMO.md`** for the
+  step-by-step faculty demonstration and who presents which attack.
+- **Cross-check (OpenSSL 3.0 instead of CrypTool):** 18 of our keys (512–2048 bits, normal and
+  hardened) pass `openssl rsa -check`; our raw ciphertexts are identical to OpenSSL's and
+  OpenSSL decrypts them; OpenSSL keys decrypt correctly with our code in all 5 modes (9/9).
+- **What is left:** benchmark run on the presentation laptop, report, rehearsal.
 
 Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
 git checkout -b <name>/<task>`).
@@ -98,9 +102,10 @@ rsa_unpad(buf, &len, sizeof buf, &em, kb);
 
 - [x] `atk_hastad`, `atk_common_modulus` (PR #11).
 - [x] `test_padding`, `test_hastad`, `test_common_modulus` (PR #11, written on Kushal's behalf).
-- [ ] Python references `ref/hastad.py` and `ref/common_modulus.py` (`ref/padding.py`
-      already has a Håstad demo to start from).
-- [ ] CrypTool / JCrypTool cross-check of our keys and ciphertexts.
+- [x] Python references `ref/hastad.py` and `ref/common_modulus.py` (written on Kushal's
+      behalf; identical results to the C code on 42 cases).
+- [x] Cross-check against an independent implementation (OpenSSL; see Status). A CrypTool
+      check can still be added on a laptop if the faculty ask for CrypTool specifically.
 - [ ] Report sections: padding, Håstad, common modulus.
 
 ### 3. `rsa_pad` / `rsa_unpad` ✅ (simplified PKCS#1 v1.5 type 2)
@@ -215,9 +220,8 @@ relative to plain. Sample in the container: CRT ≈ 0.25–0.3× plain; ladder a
    64-bit `rsa_keygen` key is factored (≈ 0.01 s); a 512-bit key returns 0 with
    `max_iter = 100000` (≈ 0.07 s).
 4. [x] `test_pollard_rho` (PR #15).
-5. [ ] **Demo program** (README: weak key → encrypt → break → hardened key → attack fails,
-   for every row of the table). Everything it needs is merged now; use a `demo/` folder and
-   a `make demo` target, the same pattern as `bench/` (PR #13).
+5. [x] **Demo program**: `make demo` / `./build/demo --pause`, and the presenter's guide
+   `DEMO.md`.
 6. [ ] Report sections: key generation, Fermat, Pollard p − 1, direct factoring.
 
 ### Python references (`ref/`) — how to use them
@@ -231,6 +235,8 @@ same return codes and the same iteration counts, so a C result can be compared d
 | `ref/fermat.py` | `atk_fermat` | `python3 ref/fermat.py 0x<n> [max_iter]`, `--demo` |
 | `ref/pollard_pm1.py` | `atk_pollard_pm1` | `python3 ref/pollard_pm1.py 0x<n> [bound]`, `--demo` |
 | `ref/pollard_rho.py` | `atk_pollard_rho` | `python3 ref/pollard_rho.py 0x<n> [max_iter]`, `--demo` |
+| `ref/hastad.py` | `atk_hastad` | `python3 ref/hastad.py --demo` |
+| `ref/common_modulus.py` | `atk_common_modulus` | `python3 ref/common_modulus.py --demo` |
 
 - Every file has `--selftest`. `--demo` shows a weak key being factored and an ordinary key
   surviving; it is a quick way to explain the attack in the report or to the faculty.

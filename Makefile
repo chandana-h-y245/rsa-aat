@@ -3,7 +3,7 @@ CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Iinclude
 SRC     := $(wildcard src/*/*.c)
 OBJ     := $(SRC:.c=.o)
 
-.PHONY: all test vectors bench clean
+.PHONY: all test vectors bench demo clean
 
 all: build/test_main
 
@@ -24,6 +24,14 @@ bench: build/bench
 	./build/bench
 
 build/bench: $(OBJ) bench/bench.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ $^
+
+# Live demonstration of every attack and countermeasure (same pattern as bench/).
+demo: build/demo
+	./build/demo
+
+build/demo: $(OBJ) demo/demo.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ $^
 
