@@ -45,19 +45,29 @@ static int fill_nonzero_urandom(uint8_t *buf, size_t len)
 
 int rsa_encrypt_raw(bn_t *c, const bn_t *m, const rsa_pub *pub)
 {
-    (void)c;
-    (void)m;
-    (void)pub;
-    return -1; /* TODO: not implemented */
+    if (!c || !m || !pub || bn_is_zero(&pub->n))
+        return -1;
+    if (bn_cmp(m, &pub->n) >= 0)
+        return -1;
+
+    bn_modexp(c, m, &pub->e, &pub->n);
+    return 0;
 }
 
 int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mode)
 {
-    (void)m;
-    (void)c;
-    (void)key;
-    (void)mode;
-    return -1; /* TODO: not implemented */
+    if (!m || !c || !key || bn_is_zero(&key->n))
+        return -1;
+    if (bn_cmp(c, &key->n) >= 0)
+        return -1;
+
+    switch (mode) {
+    case RSA_DEC_PLAIN:
+        bn_modexp(m, c, &key->d, &key->n);
+        return 0;
+    default:
+        return -1;
+    }
 }
 
 int rsa_pad(bn_t *out, const uint8_t *msg, size_t len, size_t mod_bytes)
