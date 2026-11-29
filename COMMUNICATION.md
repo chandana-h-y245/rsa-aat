@@ -16,8 +16,8 @@ open questions. Add to it when you merge something others depend on. Newest stat
 | `src/rsa/rsa.c` | Kushal | Not started: **now the main blocker** |
 | `src/attacks/protocol.c` | Kushal | Not started |
 | `src/attacks/wiener.c` | Prathvin | **Implemented** (`prathvin/wiener`) |
-| `src/rsa/keycheck.c` | Prathvin | Not started |
-| `tests/test_main.c` | Prathvin | Needs the tests listed under each person below |
+| `src/rsa/keycheck.c` | Prathvin | **Implemented** (`prathvin/keycheck`) |
+| `tests/test_main.c` | Prathvin | **Updated** (`test_key_check` + hardened checks added) |
 
 `make test` on `main`: **983 passed, 0 failed, 21 pending**.
 
@@ -333,6 +333,11 @@ same return codes and the same iteration counts, so a C result can be compared d
 /e).
 - Fills stats->iterations (convergents tested) and stats->seconds when stats != NULL.
 - Python reference: python3 ref/wiener.py <n> <e> (also supports --selftest and --demo).
+
+## Weak-key checker (sa_key_check) — Prathvin
+
+- sa_key_check(&key, report, cap): returns a bitmask of detected vulnerabilities (RSA_WEAK_SMALL_N, RSA_WEAK_SMALL_D, RSA_WEAK_CLOSE_PQ, RSA_WEAK_SMOOTH_PM1, RSA_WEAK_SMALL_E) and writes a human-readable line per weakness (or "no weaknesses found") into eport without exceeding cap.
+- Python reference: python3 ref/keycheck.py --selftest (also supports --demo).
 ## Decisions log
 
 - 2026-11-29: `bn_modexp` reimplemented over Montgomery multiplication with a branching extra
@@ -345,4 +350,5 @@ same return codes and the same iteration counts, so a C result can be compared d
 - 2026-11-29: `atk_pollard_rho` added to `include/attacks.h` for the README's "direct
   factoring" row, which had no function. New prototype only; no existing signature changed.
   Needs the team's confirmation (frozen-interface rule). (Chandana)
+
 
