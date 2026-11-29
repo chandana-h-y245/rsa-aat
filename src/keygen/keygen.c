@@ -546,12 +546,21 @@ out:
     return ret;
 }
 
+/* Common-modulus demo: a second key with the SAME N (same p and q) as
+ * `base` but public exponent e (odd, >= 3); d and the CRT values are
+ * recomputed. Returns -1 if e is invalid or not invertible mod phi(N).
+ * key may alias base. */
 int rsa_keygen_shared_modulus(rsa_priv *key, const rsa_priv *base, uint64_t e)
 {
-    (void)key;
-    (void)base;
-    (void)e;
-    return -1; /* TODO: not implemented */
+    rsa_priv k;
+    bn_t eb;
+    if (!key || !base || e < 3 || (e & 1) == 0)
+        return -1;
+    bn_from_u64(&eb, e);
+    if (assemble_key(&k, &base->p, &base->q, &eb, NULL) != 0)
+        return -1;
+    *key = k;
+    return 0;
 }
 
 void rsa_pub_from_priv(rsa_pub *pub, const rsa_priv *key)
