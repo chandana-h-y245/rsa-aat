@@ -5,6 +5,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "attacks.h"
 
 static int pass, fail, pending;
@@ -103,6 +104,42 @@ static void test_wiener(void)
     if (r < 0) { PENDING("atk_wiener"); return; }
     CHECK("wiener breaks small d", r == 1 && bn_cmp(&d, &weak.d) == 0);
     CHECK("wiener fails on hardened key", atk_wiener(&d, &ph, &st) == 0);
+}
+
+/* ---------- timing attack: leaky decryption breaks, ladder survives ---------- */
+typedef struct { const rsa_priv *key; rsa_dec_mode mode; } timing_ctx;
+
+/* Oracle: time one real decryption (nanoseconds). */
+static uint64_t timing_oracle(const bn_t *c, void *vctx)
+{
+    const timing_ctx *t = vctx;
+    struct timespec a, b;
+    bn_t m;
+    timespec_get(&a, TIME_UTC);
+    rsa_decrypt_raw(&m, c, t->key, t->mode);
+    timespec_get(&b, TIME_UTC);
+    return (uint64_t)(b.tv_sec - a.tv_sec) * 1000000000u + (uint64_t)(b.tv_nsec - a.tv_nsec);
+}
+
+static void test_timing(void)
+{
+    rsa_priv k; rsa_pub pub; bn_t d; atk_stats st;
+    rsa_keygen_cfg cfg = { .bits = 64, .e = 65537 };   /* reduced key size: wall-clock signal is ns */
+    if (rsa_keygen(&k, &cfg) != 0) { PENDING("timing (keygen)"); return; }
+    rsa_pub_from_priv(&pub, &k);
+
+    /* Leaky square-and-multiply. CI machines are noisy, so allow 3 attempts. */
+    timing_ctx leaky = { &k, RSA_DEC_PLAIN };
+    int r = -1;
+    for (int attempt = 0; attempt < 3 && r != 1; attempt++)
+        r = atk_timing(&d, &pub, timing_oracle, &leaky, 5000, bn_bits(&k.d), &st);
+    if (r < 0) { PENDING("atk_timing"); return; }
+    CHECK("timing attack recovers d from leaky decryption", r == 1 && bn_cmp(&d, &k.d) == 0);
+
+    /* Constant-time Montgomery ladder: the attack must not recover d. */
+    timing_ctx ladder = { &k, RSA_DEC_LADDER };
+    r = atk_timing(&d, &pub, timing_oracle, &ladder, 2000, bn_bits(&k.d), &st);
+    CHECK("timing attack fails against the Montgomery ladder", r != 1 || bn_cmp(&d, &k.d) != 0);
 }
 
 static void test_fermat(void)
@@ -234,6 +271,7 @@ int main(int argc, char **argv)
     test_rsa_roundtrip();
     test_padding();
     test_wiener();
+    test_timing();
     test_fermat();
     test_pollard();
     test_hastad();
