@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Reference implementation of Wiener's small-d RSA attack (mirrors src/attacks/wiener.c)."""
 
 import math

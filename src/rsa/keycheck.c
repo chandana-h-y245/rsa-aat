@@ -1,4 +1,4 @@
-﻿/* keycheck.c -- OWNER: Prathvin
+/* keycheck.c -- OWNER: Prathvin
  * Audits an RSA private key for known weak parameter choices and writes a report. */
 #include "rsa.h"
 #include <stdio.h>

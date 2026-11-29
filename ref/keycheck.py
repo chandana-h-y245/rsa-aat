@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Reference implementation of RSA weak-key checker (mirrors src/rsa/keycheck.c)."""
 
 import math
