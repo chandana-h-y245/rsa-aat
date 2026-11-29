@@ -1,6 +1,47 @@
 /* rsa.c — OWNER: Kushal Kn
- * STUB: replace each body. Keep signatures identical to include/rsa.h. */
+ * RSA encryption, decryption, and randomized padding. */
 #include "rsa.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* Zero a stack buffer before returning. */
+static void scrub_bytes(uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        buf[i] = 0;
+}
+
+/* Fill buf with len nonzero random bytes from /dev/urandom. 0 ok, -1 on failure. */
+static int fill_nonzero_urandom(uint8_t *buf, size_t len)
+{
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f)
+        return -1;
+    setvbuf(f, NULL, _IONBF, 0); /* avoid reading ahead more entropy than needed */
+
+    size_t pos = 0;
+    uint8_t tmp[64] = {0};
+    while (pos < len) {
+        size_t want = len - pos;
+        if (want > sizeof tmp)
+            want = sizeof tmp;
+        size_t got = fread(tmp, 1, want, f);
+        if (got == 0) {
+            scrub_bytes(tmp, sizeof tmp);
+            fclose(f);
+            return -1;
+        }
+        for (size_t i = 0; i < got; i++) {
+            if (tmp[i] != 0)
+                buf[pos++] = tmp[i];
+        }
+    }
+
+    scrub_bytes(tmp, sizeof tmp);
+    fclose(f);
+    return 0;
+}
 
 int rsa_encrypt_raw(bn_t *c, const bn_t *m, const rsa_pub *pub)
 {
@@ -21,20 +62,68 @@ int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mo
 
 int rsa_pad(bn_t *out, const uint8_t *msg, size_t len, size_t mod_bytes)
 {
-    (void)out;
-    (void)msg;
-    (void)len;
-    (void)mod_bytes;
-    return -1; /* TODO: not implemented */
+    if (!out || mod_bytes < 11 || mod_bytes > (size_t)BN_MAX_LIMBS * 4)
+        return -1;
+    if (len > mod_bytes - 11 || (len > 0 && !msg))
+        return -1;
+
+    size_t ps_len = mod_bytes - len - 3;
+    uint8_t em[BN_MAX_LIMBS * 4] = {0};
+
+    em[0] = 0x00;
+    em[1] = 0x02;
+    if (fill_nonzero_urandom(em + 2, ps_len) != 0) {
+        scrub_bytes(em, mod_bytes);
+        return -1;
+    }
+    em[2 + ps_len] = 0x00;
+    if (len > 0)
+        memcpy(em + 3 + ps_len, msg, len);
+
+    bn_from_bytes(out, em, mod_bytes);
+
+    scrub_bytes(em, mod_bytes);
+    return 0;
 }
 
 int rsa_unpad(uint8_t *msg, size_t *len, size_t cap, const bn_t *in, size_t mod_bytes)
 {
-    (void)msg;
-    (void)len;
-    (void)cap;
-    (void)in;
-    (void)mod_bytes;
-    return -1; /* TODO: not implemented */
+    if (!len || !in || mod_bytes < 11 || mod_bytes > (size_t)BN_MAX_LIMBS * 4)
+        return -1;
+
+    uint8_t em[BN_MAX_LIMBS * 4] = {0};
+    if (bn_to_bytes(in, em, mod_bytes) != 0)
+        return -1;
+
+    int bad = 0;
+    bad |= (em[0] != 0x00);
+    bad |= (em[1] != 0x02);
+
+    /* Scan for the first 0x00 separator after at least 8 nonzero PS bytes. */
+    size_t sep = 0;
+    int found = 0;
+    for (size_t i = 2; i < mod_bytes; i++) {
+        if (!found && em[i] == 0x00) {
+            sep = i;
+            found = 1;
+        }
+    }
+    bad |= (!found || sep < (size_t)10);
+
+    size_t mlen = found ? (mod_bytes - sep - 1) : 0;
+    bad |= (mlen > cap);
+    bad |= (mlen > 0 && !msg);
+
+    if (bad) {
+        scrub_bytes(em, mod_bytes);
+        return -1;
+    }
+
+    if (mlen > 0)
+        memcpy(msg, em + sep + 1, mlen);
+    *len = mlen;
+
+    scrub_bytes(em, mod_bytes);
+    return 0;
 }
 
