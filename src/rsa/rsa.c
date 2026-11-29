@@ -54,6 +54,37 @@ int rsa_encrypt_raw(bn_t *c, const bn_t *m, const rsa_pub *pub)
     return 0;
 }
 
+/* Garner's CRT decryption:
+ *   m1 = c^dp mod p, m2 = c^dq mod q
+ *   h  = qinv * (m1 - m2) mod p
+ *   m  = m2 + h * q
+ * Safe when m aliases c. */
+static int decrypt_crt(bn_t *m, const bn_t *c, const rsa_priv *key)
+{
+    if (bn_is_zero(&key->p) || bn_is_zero(&key->q))
+        return -1;
+
+    bn_t m1, m2, t, diff, h;
+    bn_modexp(&m1, c, &key->dp, &key->p);
+    bn_modexp(&m2, c, &key->dq, &key->q);
+
+    /* (m1 - m2) mod p without underflowing bn_sub */
+    bn_mod(&t, &m2, &key->p);
+    if (bn_cmp(&m1, &t) >= 0) {
+        bn_sub(&diff, &m1, &t);
+    } else {
+        bn_sub(&t, &key->p, &t);
+        bn_add(&diff, &m1, &t);
+    }
+
+    bn_mul(&t, &key->qinv, &diff);
+    bn_mod(&h, &t, &key->p);
+
+    bn_mul(&t, &h, &key->q);
+    bn_add(m, &m2, &t);
+    return 0;
+}
+
 int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mode)
 {
     if (!m || !c || !key || bn_is_zero(&key->n))
@@ -65,6 +96,8 @@ int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mo
     case RSA_DEC_PLAIN:
         bn_modexp(m, c, &key->d, &key->n);
         return 0;
+    case RSA_DEC_CRT:
+        return decrypt_crt(m, c, key);
     default:
         return -1;
     }
