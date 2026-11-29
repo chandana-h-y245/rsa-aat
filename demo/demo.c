@@ -357,15 +357,37 @@ static void demo_common(void)
             "unexpected: message recovered");
 }
 
+/* High-resolution clock for the timing oracle. timespec_get has nanosecond
+ * resolution on Linux but only microseconds on macOS, which hides the
+ * few-nanosecond signal (the timing test failed on a MacBook Air). On macOS
+ * use mach_absolute_time instead (about 42 ns per tick on Apple Silicon). */
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+static uint64_t oracle_now_ns(void)
+{
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0)
+        mach_timebase_info(&tb);
+    return mach_absolute_time() * tb.numer / tb.denom;
+}
+#else
+static uint64_t oracle_now_ns(void)
+{
+    struct timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+#endif
+
 typedef struct { const rsa_priv *key; rsa_dec_mode mode; } timing_ctx;
 
 static uint64_t timing_oracle(const bn_t *c, void *vctx)
 {
     const timing_ctx *t = vctx;
     bn_t m;
-    double a = now_seconds();
+    uint64_t a = oracle_now_ns();
     rsa_decrypt_raw(&m, c, t->key, t->mode);
-    return (uint64_t)((now_seconds() - a) * 1e9);
+    return oracle_now_ns() - a;
 }
 
 static void demo_timing(void)
@@ -382,7 +404,7 @@ static void demo_timing(void)
     rsa_pub_from_priv(&pub, &k);
     printf(" Reduced 64-bit key (the signal is a few nanoseconds per operation).\n");
     bits_hex("secret d", &k.d);
-    printf(" The attacker times 5 000 decryptions of chosen ciphertexts:\n");
+    printf(" The attacker times decryptions of 5 000 chosen ciphertexts:\n");
     timing_ctx leaky = { &k, RSA_DEC_PLAIN };
     int r = -1;
     for (int attempt = 0; attempt < 3 && r != 1; attempt++)
