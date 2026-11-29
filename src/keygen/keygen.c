@@ -6,6 +6,8 @@
  */
 #include "rsa.h"
 
+#include <stdlib.h>
+
 /* ------------------------------------------------------------------ */
 /* small primes and trial division                                      */
 /* ------------------------------------------------------------------ */
@@ -206,6 +208,163 @@ static int gen_prime_hardened(bn_t *p, size_t bits, const bn_t *e)
 }
 
 /* ------------------------------------------------------------------ */
+/* deliberately weak primes (attack demonstrations only)                */
+/* ------------------------------------------------------------------ */
+
+#define KEYGEN_DEFAULT_SMOOTH_BOUND 100000u
+#define KEYGEN_MAX_SMOOTH_BOUND (1u << 24)
+
+/* Smallest prime >= x with gcd(e, p-1) == 1. */
+static int next_prime(bn_t *p, const bn_t *x, const bn_t *e)
+{
+    bn_t two;
+    bn_from_u64(&two, 2);
+    bn_copy(p, x);
+    if (!bn_is_odd(p)) {
+        bn_t one;
+        bn_from_u64(&one, 1);
+        bn_add(p, p, &one);
+    }
+    for (;;) {
+        int r = rsa_is_probable_prime(p, 0);
+        if (r < 0)
+            return -1;
+        if (r == 1 && coprime_to_pm1(p, e))
+            return 0;
+        bn_add(p, p, &two);
+    }
+}
+
+/* Weak for Fermat: p uniform-ish in [sqrt(2^(bits-1)), sqrt(2^bits)) so
+ * that p*q has `bits` bits, then q = the next prime after p. |p - q| is
+ * then about ln(p), and Fermat's method finds the factors at once. */
+static int gen_close_pair(bn_t *p, bn_t *q, size_t bits, const bn_t *e)
+{
+    bn_t lo, hi, t, one;
+    bn_from_u64(&one, 1);
+    bn_from_u64(&t, 1);
+    bn_shl(&t, &t, bits - 1);
+    bn_isqrt(&lo, &t);
+    bn_add(&lo, &lo, &one);
+    bn_from_u64(&t, 1);
+    bn_shl(&t, &t, bits);
+    bn_sub(&t, &t, &one);
+    bn_isqrt(&hi, &t);
+    if (bn_rand_range(&t, &lo, &hi) != 0 || next_prime(p, &t, e) != 0)
+        return -1;
+    bn_add(&t, p, &one);
+    return next_prime(q, &t, e);
+}
+
+typedef struct {
+    uint32_t *primes; /* odd primes <= bound */
+    size_t count;
+} prime_pool;
+
+static void pool_free(prime_pool *pp)
+{
+    free(pp->primes);
+    pp->primes = NULL;
+    pp->count = 0;
+}
+
+/* Sieve the odd primes up to bound. 0 ok, -1 on bad bound / no memory. */
+static int pool_init(prime_pool *pp, uint32_t bound)
+{
+    pp->primes = NULL;
+    pp->count = 0;
+    if (bound < 3 || bound > KEYGEN_MAX_SMOOTH_BOUND)
+        return -1;
+    unsigned char *comp = calloc((size_t)bound + 1, 1);
+    if (!comp)
+        return -1;
+    size_t cnt = 0;
+    for (uint32_t i = 3; i <= bound; i += 2) {
+        if (comp[i])
+            continue;
+        cnt++;
+        for (uint64_t j = (uint64_t)i * i; j <= bound; j += 2 * (uint64_t)i)
+            comp[j] = 1;
+    }
+    pp->primes = malloc(cnt * sizeof *pp->primes);
+    if (!pp->primes) {
+        free(comp);
+        return -1;
+    }
+    for (uint32_t i = 3; i <= bound; i += 2)
+        if (!comp[i])
+            pp->primes[pp->count++] = i;
+    free(comp);
+    return 0;
+}
+
+/* Weak for Pollard p-1: p = 2 * (product of DISTINCT random odd primes
+ * <= B) + 1, so p - 1 is B-smooth and B-powersmooth. Retries until the
+ * product + 1 has exactly `bits` bits and is prime. */
+static int gen_smooth_prime(bn_t *p, size_t bits, const bn_t *e, const prime_pool *pp)
+{
+    unsigned char *used = malloc(pp->count);
+    bn_t one, t, idx;
+    int ret = -1;
+    if (!used)
+        return -1;
+    bn_from_u64(&one, 1);
+    for (size_t attempt = 0; attempt < 100000; attempt++) {
+        for (size_t i = 0; i < pp->count; i++)
+            used[i] = 0;
+        bn_from_u64(p, 2);
+        size_t left = pp->count;
+        while (bn_bits(p) < bits && left > 0) {
+            bn_t lo, hi;
+            bn_zero(&lo);
+            bn_from_u64(&hi, pp->count);
+            if (bn_rand_range(&idx, &lo, &hi) != 0)
+                goto out;
+            size_t i = (size_t)bn_to_u64(&idx);
+            if (used[i])
+                continue;
+            used[i] = 1;
+            left--;
+            bn_from_u64(&t, pp->primes[i]);
+            bn_mul(p, p, &t);
+        }
+        if (bn_bits(p) < bits)
+            goto out; /* B too small: product of all primes <= B is too short */
+        bn_add(p, p, &one);
+        if (bn_bits(p) != bits)
+            continue;
+        int r = rsa_is_probable_prime(p, 0);
+        if (r < 0)
+            goto out;
+        if (r == 1 && coprime_to_pm1(p, e)) {
+            ret = 0;
+            goto out;
+        }
+    }
+out:
+    free(used);
+    return ret;
+}
+
+/* Weak for Wiener: random odd d of floor((bits-1)/4) - 2 bits, which is
+ * below N^(1/4)/3 for any N of `bits` bits, coprime to phi. */
+static int gen_small_d(bn_t *d, size_t bits, const bn_t *phi)
+{
+    size_t dbits = (bits - 1) / 4 - 2;
+    bn_t g, one;
+    bn_from_u64(&one, 1);
+    if (dbits < 2)
+        return -1;
+    for (;;) {
+        if (bn_rand_bits(d, dbits, 1, 1) != 0)
+            return -1;
+        bn_gcd(&g, d, phi);
+        if (bn_cmp(&g, &one) == 0)
+            return 0;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* key assembly                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -288,53 +447,103 @@ static int hardened_ok(const rsa_priv *key)
  * floor(bits/2) bits; d = e^-1 mod phi(N).
  *
  * cfg->e: odd public exponent >= 3; 0 means 65537 (or, with weak_small_d,
- *         "derive e from a small d").
+ *         "derive e from a small d"; giving e != 0 together with
+ *         weak_small_d is rejected).
+ * Weak modes (each targets one attack; they can be combined):
+ *   weak_small_d    d < N^(1/4)/3, e = d^-1 mod phi        -> Wiener
+ *   weak_close_pq   q = next prime after p (|p-q| ~ ln p)   -> Fermat
+ *   weak_smooth_pm1 p-1 = 2 * distinct primes <= smooth_bound
+ *                   (0 means 100000, max 2^24)              -> Pollard p-1
  * hardened: ignores every weak_* flag, requires e >= 65537 (-1 otherwise),
  *         builds both primes with a large prime factor in p-1, and accepts
  *         the key only if |p-q| > 2^(bits/2-100) and d > N^(1/2).
  *         Key SIZE is not enforced here (the key checker flags small N).
  *
- * Returns 0 on success, -1 on invalid configuration or a randomness
- * failure. */
+ * Returns 0 on success, -1 on invalid configuration, a randomness or
+ * memory failure, or a smooth_bound too small for the requested size. */
 int rsa_keygen(rsa_priv *key, const rsa_keygen_cfg *cfg)
 {
     if (!key || !cfg || cfg->bits < KEYGEN_MIN_BITS || cfg->bits > KEYGEN_MAX_BITS)
         return -1;
 
-    int weak = !cfg->hardened &&
-               (cfg->weak_small_d || cfg->weak_close_pq || cfg->weak_smooth_pm1);
+    int hard = cfg->hardened;
+    int small_d = !hard && cfg->weak_small_d;
+    int close_pq = !hard && cfg->weak_close_pq;
+    int smooth = !hard && cfg->weak_smooth_pm1;
+
     uint64_t e64 = cfg->e;
-    if (e64 == 0 && !(weak && cfg->weak_small_d))
+    if (small_d && e64 != 0)
+        return -1;
+    if (!small_d && e64 == 0)
         e64 = 65537;
-    if (e64 != 0 && (e64 < 3 || (e64 & 1) == 0))
+    if (!small_d && (e64 < 3 || (e64 & 1) == 0))
         return -1;
-    if (cfg->hardened && e64 < KEYGEN_HARDENED_MIN_E)
+    if (hard && e64 < KEYGEN_HARDENED_MIN_E)
         return -1;
-    if (weak)
-        return -1; /* weak modes: next step */
 
     size_t pbits = (cfg->bits + 1) / 2, qbits = cfg->bits / 2;
-    bn_t e, p, q;
-    bn_from_u64(&e, e64);
+    bn_t e, p, q, d, phi;
+    const bn_t *ep = NULL; /* exponent the primes must be compatible with */
+    if (!small_d) {
+        bn_from_u64(&e, e64);
+        ep = &e;
+    }
 
+    prime_pool pool = {NULL, 0};
+    if (smooth && pool_init(&pool, cfg->smooth_bound ? cfg->smooth_bound
+                                                     : KEYGEN_DEFAULT_SMOOTH_BOUND) != 0)
+        return -1;
+
+    int ret = -1;
     for (;;) {
-        if (cfg->hardened) {
-            if (gen_prime_hardened(&p, pbits, &e) || gen_prime_hardened(&q, qbits, &e))
-                return -1;
+        if (hard) {
+            if (gen_prime_hardened(&p, pbits, ep) || gen_prime_hardened(&q, qbits, ep))
+                goto out;
         } else {
-            if (gen_prime(&p, pbits, &e) || gen_prime(&q, qbits, &e))
-                return -1;
+            if (smooth) {
+                if (gen_smooth_prime(&p, pbits, ep, &pool) != 0)
+                    goto out;
+            } else if (close_pq) {
+                if (gen_close_pair(&p, &q, cfg->bits, ep) != 0)
+                    goto out;
+            } else if (gen_prime(&p, pbits, ep) != 0) {
+                goto out;
+            }
+
+            if (close_pq) {
+                if (smooth) { /* q = next prime after the smooth p */
+                    bn_t t, one;
+                    bn_from_u64(&one, 1);
+                    bn_add(&t, &p, &one);
+                    if (next_prime(&q, &t, ep) != 0)
+                        goto out;
+                }
+            } else if (gen_prime(&q, qbits, ep) != 0) {
+                goto out;
+            }
         }
         if (bn_cmp(&p, &q) == 0)
             continue;
-        if (assemble_key(key, &p, &q, &e, NULL) != 0)
+
+        if (small_d) {
+            euler_phi(&phi, &p, &q);
+            if (gen_small_d(&d, cfg->bits, &phi) != 0)
+                goto out;
+            if (assemble_key(key, &p, &q, NULL, &d) != 0)
+                continue;
+        } else if (assemble_key(key, &p, &q, &e, NULL) != 0) {
             continue;
+        }
         if (key->bits != cfg->bits)
-            continue; /* cannot happen with the top-two-bits rule */
-        if (cfg->hardened && !hardened_ok(key))
+            continue; /* weak constructions may miss the size: retry */
+        if (hard && !hardened_ok(key))
             continue;
-        return 0;
+        ret = 0;
+        break;
     }
+out:
+    pool_free(&pool);
+    return ret;
 }
 
 int rsa_keygen_shared_modulus(rsa_priv *key, const rsa_priv *base, uint64_t e)
