@@ -108,6 +108,13 @@ int rsa_decrypt_raw(bn_t *m, const bn_t *c, const rsa_priv *key, rsa_dec_mode mo
         bn_copy(m, &cand);
         return 0;
     }
+    case RSA_DEC_LADDER: {
+        bn_mont_ctx ctx;
+        if (bn_mont_init(&ctx, &key->n) != 0)
+            return -1;
+        bn_modexp_ladder(m, c, &key->d, bn_bits(&key->n), &ctx);
+        return 0;
+    }
     default:
         return -1;
     }
