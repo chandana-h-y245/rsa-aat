@@ -63,6 +63,35 @@ static void test_rsa_roundtrip(void)
     CHECK("encrypt rejects m >= n", rsa_encrypt_raw(&c, &k.n, &pub) == -1);
 }
 
+/* ---------- padding: round trip, randomness, rejection ---------- */
+static void test_padding(void)
+{
+    rsa_priv k; rsa_pub pub;
+    rsa_keygen_cfg cfg = { .bits = 512, .e = 65537 };
+    if (rsa_keygen(&k, &cfg) != 0) { PENDING("padding (keygen)"); return; }
+    rsa_pub_from_priv(&pub, &k);
+    size_t kb = (bn_bits(&k.n) + 7) / 8;
+
+    const uint8_t msg[] = "attack at dawn";
+    size_t len = sizeof msg - 1;
+    bn_t em1, em2, c, dec;
+    uint8_t out[64]; size_t olen = 0;
+    if (rsa_pad(&em1, msg, len, kb) != 0) { PENDING("rsa_pad"); return; }
+    CHECK("padding round trip through encrypt/decrypt",
+          rsa_encrypt_raw(&c, &em1, &pub) == 0 &&
+          rsa_decrypt_raw(&dec, &c, &k, RSA_DEC_CRT) == 0 &&
+          rsa_unpad(out, &olen, sizeof out, &dec, kb) == 0 &&
+          olen == len && memcmp(out, msg, len) == 0);
+    CHECK("padding is randomized", rsa_pad(&em2, msg, len, kb) == 0 && bn_cmp(&em1, &em2) != 0);
+    CHECK("padding rejects too-long message", rsa_pad(&em2, msg, kb - 10, kb) == -1);
+
+    uint8_t blk[64];
+    bn_to_bytes(&em1, blk, kb);
+    blk[1] = 0x01;                                   /* wrong block type */
+    bn_from_bytes(&em2, blk, kb);
+    CHECK("unpad rejects corrupted block", rsa_unpad(out, &olen, sizeof out, &em2, kb) == -1);
+}
+
 /* ---------- attacks: weak key must break, hardened key must survive ---------- */
 static void test_wiener(void)
 {
@@ -94,6 +123,46 @@ static void test_pollard(void)
     int r = atk_pollard_pm1(&p, &weak.n, 100000, &st);
     if (r < 0) { PENDING("atk_pollard_pm1"); return; }
     CHECK("pollard p-1 factors smooth key", r == 1);
+}
+
+/* ---------- Hastad broadcast (e = 3) and common modulus ---------- */
+static void test_hastad(void)
+{
+    rsa_priv k[3]; bn_t n[3], c[3], m, m2, out, e3, zero, one; atk_stats st;
+    rsa_keygen_cfg cfg = { .bits = 512, .e = 3 };
+    for (int i = 0; i < 3; i++) {
+        if (rsa_keygen(&k[i], &cfg) != 0) { PENDING("hastad (keygen)"); return; }
+        bn_copy(&n[i], &k[i].n);
+    }
+    bn_from_u64(&e3, 3); bn_zero(&zero); bn_from_u64(&one, 1);
+    bn_rand_bits(&m, 500, 1, 0);                     /* m < every 512-bit modulus */
+    for (int i = 0; i < 3; i++)
+        bn_modexp(&c[i], &m, &e3, &n[i]);            /* same m, no padding */
+    int r = atk_hastad(&out, c, n, &st);
+    if (r < 0) { PENDING("atk_hastad"); return; }
+    CHECK("hastad recovers unpadded broadcast", r == 1 && bn_cmp(&out, &m) == 0);
+
+    for (int i = 0; i < 3; i++) {                    /* randomized padding: a different */
+        bn_rand_bits(&m2, 500, 1, 0);                /* message per recipient            */
+        bn_modexp(&c[i], &m2, &e3, &n[i]);
+    }
+    CHECK("hastad fails when each recipient's message differs (padding)", atk_hastad(&out, c, n, &st) == 0);
+}
+
+static void test_common_modulus(void)
+{
+    rsa_priv k1, k2; bn_t m, c1, c2, out, zero; atk_stats st;
+    rsa_keygen_cfg cfg = { .bits = 512, .e = 65537 };
+    if (rsa_keygen(&k1, &cfg) != 0 || rsa_keygen_shared_modulus(&k2, &k1, 65539) != 0) {
+        PENDING("common modulus (keygen)"); return;
+    }
+    bn_zero(&zero);
+    bn_rand_range(&m, &zero, &k1.n);
+    bn_modexp(&c1, &m, &k1.e, &k1.n);
+    bn_modexp(&c2, &m, &k2.e, &k2.n);
+    int r = atk_common_modulus(&out, &c1, &c2, &k1.n, &k1.e, &k2.e, &st);
+    if (r < 0) { PENDING("atk_common_modulus"); return; }
+    CHECK("common modulus recovers m", r == 1 && bn_cmp(&out, &m) == 0);
 }
 
 /* TODO(Kushal): test_hastad, test_common_modulus
@@ -163,9 +232,12 @@ int main(int argc, char **argv)
 {
     test_bignum_vectors(argc > 1 ? argv[1] : "tests/vectors.txt");
     test_rsa_roundtrip();
+    test_padding();
     test_wiener();
     test_fermat();
     test_pollard();
+    test_hastad();
+    test_common_modulus();
     test_key_check();
     printf("\n%d passed, %d failed, %d pending\n", pass, fail, pending);
     return fail ? 1 : 0;

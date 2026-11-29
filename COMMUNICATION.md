@@ -14,7 +14,7 @@ open questions. Add to it when you merge something others depend on. Newest stat
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
 | `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho **merged** (PR #7) |
 | `src/rsa/rsa.c` | Kushal | **Merged** (PR #8): encrypt, all 5 decrypt modes, padding |
-| `src/attacks/protocol.c` | Kushal | Implemented on `kushal/protocol-attacks`; tests + PR pending |
+| `src/attacks/protocol.c` | Kushal | **PR open** (`kushal/protocol-attacks`): Håstad + common modulus, with `test_hastad`, `test_common_modulus`, `test_padding` |
 | `src/attacks/wiener.c` | Prathvin | **Merged** (PR #9) |
 | `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10) |
 | `tests/test_main.c` | Prathvin | `test_key_check` + hardened checks added; still needs `test_padding`, `test_hastad`, `test_common_modulus` (Kushal), `test_timing` (Yashas), `test_pollard_rho` |
