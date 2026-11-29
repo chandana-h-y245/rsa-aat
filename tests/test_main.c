@@ -216,10 +216,6 @@ static void test_common_modulus(void)
     CHECK("common modulus recovers m", r == 1 && bn_cmp(&out, &m) == 0);
 }
 
-/* TODO(Kushal): test_hastad, test_common_modulus
- * TODO(Yashas): test_timing (reduced key size), ladder vs plain timing variance
- * TODO(Prathvin): test_key_check — every weak key flagged, hardened key clean */
-
 static void test_key_check(void)
 {
     char report[512];

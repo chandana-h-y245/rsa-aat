@@ -5,27 +5,31 @@ open questions. Add to it when you merge something others depend on. Newest stat
 
 ---
 
-## Status — 2026-11-29 (after PRs #8–#10)
+## Status — 2026-11-29 (after PRs #11–#15): all code merged
 
 | Module | Owner | State |
 |---|---|---|
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
-| `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
+| `src/attacks/timing.c` | Yashas | **Merged** (PR #2); test `test_timing` (PR #12) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
-| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho **merged** (PR #7) |
-| `src/rsa/rsa.c` | Kushal | **Merged** (PR #8): encrypt, all 5 decrypt modes, padding |
-| `src/attacks/protocol.c` | Kushal | **PR open** (`kushal/protocol-attacks`): Håstad + common modulus, with `test_hastad`, `test_common_modulus`, `test_padding` |
+| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho (PR #7) + `test_pollard_rho` (PR #15) |
+| `src/rsa/rsa.c` | Kushal | **Merged** (PR #8): encrypt, all 5 decrypt modes, padding; `test_padding` (PR #11) |
+| `src/attacks/protocol.c` | Kushal | **Merged** (PR #11): Håstad + common modulus, with `test_hastad`, `test_common_modulus` |
 | `src/attacks/wiener.c` | Prathvin | **Merged** (PR #9) |
-| `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10) |
-| `tests/test_main.c` | Prathvin | `test_key_check` + hardened checks added; still needs `test_padding`, `test_hastad`, `test_common_modulus` (Kushal), `test_timing` (Yashas), `test_pollard_rho` |
+| `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10); encoding fixes (PR #14) |
+| `bench/bench.c` (`make bench`) | Yashas | **Merged** (PR #13): cost of each countermeasure |
+| `tests/test_main.c` | Prathvin | Every attack and module has a test |
 
-`make test` on `main` after PR #8: **1013 passed, 0 failed, 0 pending**.
+`make test` on `main`: **1024 passed, 0 failed, 0 pending** (whole suite ≈ 3–4.5 s).
 
-- All 20 round-trip tests PASS (m = 0, 1, n − 1, 0xC0FFEE × 5 modes, 512 / 1024 / 2048 bits).
-- 772 C checks, 0 failures; 46 results match Python `pow()`.
-- `RSA_DEC_LADDER_BLIND` is **done** in `rsa.c` (Yashas: no need to implement blinding separately).
-- Corrupted CRT key → wrong output leaks a prime factor; `RSA_DEC_CRT_VERIFY` correctly refuses to output it.
-- Wiener and the key checker are in, so nothing is pending any more.
+- PRs #11–#15 were written by Chandana **on behalf of** Kushal (tests), Yashas (timing test,
+  benchmarks) and Prathvin (encoding fixes) while they were unavailable, as agreed in the
+  team chat; each commit says so. Kushal's attack code is his own commit. Record this in the
+  weekly LMS "who did what". **Pull `main` before you continue.**
+- `RSA_DEC_LADDER_BLIND` (blinding) is done in `rsa.c` by Kushal.
+- **What is left:** demo program, Python references for Håstad and common modulus,
+  CrypTool / JCrypTool cross-check, benchmark run on the presentation laptop, report,
+  rehearsals (see "Next steps" below).
 
 Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
 git checkout -b <name>/<task>`).
@@ -92,9 +96,12 @@ rsa_unpad(buf, &len, sizeof buf, &em, kb);
 
 ### Still pending
 
-- `atk_hastad` and `atk_common_modulus` in `src/attacks/protocol.c`.
-- Padding C test function (PR that only adds `test_padding` to `tests/test_main.c` — tell Prathvin).
-- `test_hastad` / `test_common_modulus` after `protocol.c` is done.
+- [x] `atk_hastad`, `atk_common_modulus` (PR #11).
+- [x] `test_padding`, `test_hastad`, `test_common_modulus` (PR #11, written on Kushal's behalf).
+- [ ] Python references `ref/hastad.py` and `ref/common_modulus.py` (`ref/padding.py`
+      already has a Håstad demo to start from).
+- [ ] CrypTool / JCrypTool cross-check of our keys and ciphertexts.
+- [ ] Report sections: padding, Håstad, common modulus.
 
 ### 3. `rsa_pad` / `rsa_unpad` ✅ (simplified PKCS#1 v1.5 type 2)
 - Layout of `mod_bytes` bytes: `00 02 PS 00 msg`, PS = random **nonzero** bytes,
@@ -176,26 +183,23 @@ Return the bitmask of everything detected and write one line per problem (or
 
 ---
 
-## Next steps — Yashas (`tests` for timing, blinding)
+## Next steps — Yashas
 
-### 1. `test_timing` (PR touching only this function in `tests/test_main.c`)
-- Key: `rsa_keygen(&k, { .bits = 64, .e = 65537 })`. Oracle context = the key; oracle =
-  time one `bn_modexp(&m, c, &k.d, &k.n)` with `timespec_get` and return nanoseconds.
-- `atk_timing(&d, &pub, oracle, &k, 5000, bn_bits(&k.d), &st)` must return 1 with `d == k.d`.
-- Second oracle with `bn_modexp_ladder(&m, c, &k.d, bn_bits(&k.n), &ctx)`: must not recover d.
-- **CI risk:** GitHub's runners are noisier than our machines. Run it in CI a few times
-  before relying on it; if it flakes, allow up to 3 attempts inside the test, or raise the
-  samples to 10 000.
+- [x] `test_timing` (PR #12, written on Yashas's behalf): 64-bit key, 5000 samples; the attack
+      recovers d from `RSA_DEC_PLAIN` (up to 3 attempts, CI is noisy) and fails against
+      `RSA_DEC_LADDER`. Passes on GitHub CI.
+- [x] Blinding: done by Kushal in `rsa.c`.
+- [x] Benchmarks: `make bench` (PR #13, written on Yashas's behalf). See "Benchmarks" below.
+- [ ] Run `make bench` on the presentation laptop (nothing else running) and put that table
+      in the report; timings in the cloud container vary between runs.
+- [ ] Report sections: bignum, timing attack, ladder and blinding, benchmark table.
 
-### 2. Blinding (`RSA_DEC_LADDER_BLIND`)
-- Agree with Kushal who writes it (recipe is in Kushal's table). Either way, add a timing
-  comparison of LADDER vs LADDER_BLIND to the benchmarks.
+### Benchmarks (`make bench`)
 
-### 3. Benchmarks (proposed owner: Yashas)
-- Small program or test mode that prints, for 512 / 1024 / 2048 bits: keygen time (normal,
-  hardened), and decryption time per mode (PLAIN, CRT, CRT_VERIFY, LADDER, LADDER_BLIND).
-  This is the "performance cost of each fix" table in the README. Needs Kushal's `rsa.c`.
-  Adding a second `main` needs a Makefile target (see Open questions).
+`make bench` (≈ 10 s) or `./build/bench --quick` (≈ 3 s). Prints Markdown tables: key
+generation (normal vs hardened) and decryption time per mode at 512 / 1024 / 2048 bits,
+relative to plain. Sample in the container: CRT ≈ 0.25–0.3× plain; ladder and blinding
+≈ 1.1–1.8× plain (noisy). `bench/` is outside `src/`, so the test build is unaffected.
 
 ---
 
@@ -210,8 +214,11 @@ Return the bitmask of everything detected and write one line per problem (or
    changed). Please confirm at the next call. Test for `tests/test_main.c` (Prathvin): a
    64-bit `rsa_keygen` key is factored (≈ 0.01 s); a 512-bit key returns 0 with
    `max_iter = 100000` (≈ 0.07 s).
-4. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
-   fails, for every row of the table), once `rsa.c` and the remaining attacks are in.
+4. [x] `test_pollard_rho` (PR #15).
+5. [ ] **Demo program** (README: weak key → encrypt → break → hardened key → attack fails,
+   for every row of the table). Everything it needs is merged now; use a `demo/` folder and
+   a `make demo` target, the same pattern as `bench/` (PR #13).
+6. [ ] Report sections: key generation, Fermat, Pollard p − 1, direct factoring.
 
 ### Python references (`ref/`) — how to use them
 
@@ -236,12 +243,11 @@ same return codes and the same iteration counts, so a C result can be compared d
 
 ## Open questions for the next call
 
-- **Unassigned work:** CrypTool / JCrypTool cross-check (proposed: Kushal, after `rsa.c`),
-  benchmarks (proposed: Yashas), demo program (proposed: Chandana), report (everyone writes
-  their own sections). Confirm or change.
-- **Second executable:** the Makefile builds every `src/*/*.c` into the test binary, so a demo
-  or benchmark `main()` cannot live in `src/`. Proposal: `demo/` and `bench/` folders with
-  their own `make demo` / `make bench` targets (Makefile change needs team agreement).
+- **Owners:** CrypTool / JCrypTool cross-check (proposed: Kushal), demo program (proposed:
+  Chandana), report (everyone writes their own sections). Confirm or change.
+- **Header:** confirm the one-line `atk_pollard_rho` addition to `include/attacks.h`.
+- **README:** reword the direct-factoring row from "256–512 bits" to "small keys (up to
+  ~100 bits here)"?
 - **Reviews:** PRs #1–#4 were merged without a GitHub review. CONTRIBUTING says one teammate
   reviews each PR. Decide whether to keep that rule (and record reviews from now on) or update
   CONTRIBUTING.
@@ -372,3 +378,5 @@ same return codes and the same iteration counts, so a C result can be compared d
   (garbled "—", "−", "Σ", "φ") and PowerShell had eaten the backticks in the Wiener / key-checker
   sections. Repaired while merging PR #8. **Windows users: edit this file in VS Code / an editor,
   not with PowerShell `Set-Content` / `echo`, and save as UTF-8.** (Chandana)
+- 2026-11-29: Second executables live outside `src/`: `bench/` with `make bench` (PR #13);
+  the demo will follow the same pattern (`demo/`, `make demo`). Merged by Chandana. (Chandana)
