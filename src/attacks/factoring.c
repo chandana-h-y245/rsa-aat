@@ -284,3 +284,131 @@ out:
     free(primes);
     return ret;
 }
+
+/* ------------------------------------------------------------------ */
+/* Pollard's rho (Brent's variant) — direct factoring of small keys     */
+/* ------------------------------------------------------------------ */
+
+#define RHO_BATCH 128   /* differences multiplied together per gcd */
+#define RHO_MAX_C 32    /* polynomial constants tried before giving up */
+
+/* r = (a + b) mod n for a, b < n */
+static void add_mod(bn_t *r, const bn_t *a, const bn_t *b, const bn_t *n)
+{
+    bn_add(r, a, b);
+    if (bn_cmp(r, n) >= 0)
+        bn_sub(r, r, n);
+}
+
+/* r = |a - b| */
+static void abs_diff(bn_t *r, const bn_t *a, const bn_t *b)
+{
+    if (bn_cmp(a, b) >= 0)
+        bn_sub(r, a, b);
+    else
+        bn_sub(r, b, a);
+}
+
+/* One step of the pseudo-random walk, in Montgomery form:
+ * y <- y*y*R^-1 + c (mod n). This is still a polynomial map mod every
+ * prime p | n, which is all rho needs, and costs one Montgomery multiply. */
+static void rho_step(bn_t *y, const bn_t *c, const bn_mont_ctx *ctx)
+{
+    bn_mont_mul(y, y, y, ctx);
+    add_mod(y, y, c, &ctx->m);
+}
+
+/* Pollard's rho with Brent's cycle detection (R. P. Brent, "An improved
+ * Monte Carlo factorization algorithm", BIT 20, 1980). The walk y_{i+1} =
+ * f(y_i) mod p enters a cycle after about sqrt(p) steps; gcd(|x - y|, n)
+ * then reveals p. Differences are multiplied together and one gcd is taken
+ * per RHO_BATCH steps; if that gcd is n, the batch is replayed one step at
+ * a time; if even that gives n, the next constant c (1, 2, 3, ...) is tried.
+ *
+ * Cost is about sqrt(p) steps for the smaller prime p: instant for 64-bit
+ * moduli, seconds to minutes around 90-100 bits, and hopeless for real key
+ * sizes (each extra 2 bits of p doubles the work).
+ *
+ * Returns 1 with a nontrivial factor in *p, 0 if n is (probably) prime or
+ * nothing was found within max_iter steps, -1 if n < 4. An even n gives
+ * *p = 2. stats->iterations counts polynomial steps (including replays). */
+int atk_pollard_rho(bn_t *p, const bn_t *n, uint64_t max_iter, atk_stats *stats)
+{
+    double t_start = now_seconds();
+    uint64_t steps = 0;
+    bn_t four, one, g;
+
+    if (!p || !n)
+        return -1;
+    bn_from_u64(&four, 4);
+    if (bn_cmp(n, &four) < 0) {
+        fill_stats(stats, 0, t_start);
+        return -1;
+    }
+    if (!bn_is_odd(n)) {
+        bn_from_u64(p, 2);
+        fill_stats(stats, 0, t_start);
+        return 1;
+    }
+    int pr = rsa_is_probable_prime(n, 0);
+    if (pr != 0) {
+        fill_stats(stats, 0, t_start);
+        return pr < 0 ? -1 : 0; /* a prime has no factor to find */
+    }
+
+    bn_mont_ctx ctx;
+    if (bn_mont_init(&ctx, n) != 0) {
+        fill_stats(stats, 0, t_start);
+        return -1;
+    }
+    bn_from_u64(&one, 1);
+
+    for (uint64_t cv = 1; cv <= RHO_MAX_C && steps < max_iter; cv++) {
+        bn_t c, x, y, ys, q, d;
+        bn_from_u64(&c, cv);
+        bn_mod(&c, &c, n);
+        bn_from_u64(&y, 2);
+        bn_from_u64(&q, 1);
+        bn_copy(&g, &one);
+        uint64_t r = 1;
+
+        while (g.n == 1 && g.limb[0] == 1 && steps < max_iter) {
+            bn_copy(&x, &y);
+            for (uint64_t i = 0; i < r && steps < max_iter; i++) {
+                rho_step(&y, &c, &ctx);
+                steps++;
+            }
+            for (uint64_t k = 0; k < r && g.n == 1 && g.limb[0] == 1 && steps < max_iter;
+                 k += RHO_BATCH) {
+                bn_copy(&ys, &y);
+                uint64_t lim = r - k < RHO_BATCH ? r - k : RHO_BATCH;
+                for (uint64_t i = 0; i < lim && steps < max_iter; i++) {
+                    rho_step(&y, &c, &ctx);
+                    steps++;
+                    abs_diff(&d, &x, &y);
+                    bn_mont_mul(&q, &q, &d, &ctx); /* the R^-1 factor is a unit */
+                }
+                bn_gcd(&g, &q, n);
+            }
+            r *= 2;
+        }
+
+        if (bn_cmp(&g, n) == 0) {
+            /* the batch overshot: replay it one step at a time */
+            do {
+                rho_step(&ys, &c, &ctx);
+                steps++;
+                abs_diff(&d, &x, &ys);
+                bn_gcd(&g, &d, n);
+            } while (g.n == 1 && g.limb[0] == 1 && steps < max_iter);
+        }
+        if (!(g.n == 1 && g.limb[0] == 1) && bn_cmp(&g, n) != 0) {
+            bn_copy(p, &g);
+            fill_stats(stats, steps, t_start);
+            return 1;
+        }
+        /* g == n (cycle mod p and mod q together) or out of steps: next c */
+    }
+    fill_stats(stats, steps, t_start);
+    return 0;
+}

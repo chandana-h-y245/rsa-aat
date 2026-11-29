@@ -23,6 +23,12 @@ int atk_fermat(bn_t *p, bn_t *q, const bn_t *n, uint64_t max_iter, atk_stats *st
 /* Pollard p-1: factor n when p-1 is B-smooth */
 int atk_pollard_pm1(bn_t *p, const bn_t *n, uint32_t bound, atk_stats *stats);
 
+/* Direct factoring (small keys): Pollard's rho, Brent's variant. Needs about
+ * sqrt(p) steps for the smaller prime p, so only small moduli fall.
+ * max_iter limits the number of polynomial steps.
+ * ADDED 2026-11-29 (Chandana) after the interface freeze; nothing existing changed. */
+int atk_pollard_rho(bn_t *p, const bn_t *n, uint64_t max_iter, atk_stats *stats);
+
 /* Hastad broadcast, e = 3: same m encrypted under three coprime moduli */
 int atk_hastad(bn_t *m, const bn_t c[3], const bn_t n[3], atk_stats *stats);
 
