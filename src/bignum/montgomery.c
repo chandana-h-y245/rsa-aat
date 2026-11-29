@@ -15,17 +15,17 @@
  * are normalised, which leaks only the length of the result.
  */
 #include "bignum.h"
+#include "bn_internal.h"
 
 /* Fixed-length limb vectors used internally, s <= BN_MAX_LIMBS. */
 
-/* out = a * b * R^-1 mod m for a, b < m (each s limbs, zero-padded).
- * CIOS — Coarsely Integrated Operand Scanning (Koc, Acar, Kaliski 1996).
- * The intermediate t satisfies t < 2m, so one masked subtraction of m at
- * the end gives the fully reduced result. out may alias a or b. */
-static void mont_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b,
-                         const uint32_t *m, size_t s, uint32_t minv)
+/* CIOS — Coarsely Integrated Operand Scanning (Koc, Acar, Kaliski 1996).
+ * Sets t[0..s] = (a*b + q*m) / R for the unique q < R that makes the sum
+ * divisible by R. For a, b < m this is < 2m, so it is either the result
+ * or the result + m. t must have room for s + 2 limbs. */
+static void cios_core(uint32_t *t, const uint32_t *a, const uint32_t *b,
+                      const uint32_t *m, size_t s, uint32_t minv)
 {
-    uint32_t t[BN_MAX_LIMBS + 2];
     for (size_t i = 0; i < s + 2; i++)
         t[i] = 0;
 
@@ -56,6 +56,16 @@ static void mont_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b,
         t[s - 1] = (uint32_t)x;
         t[s] = t[s + 1] + (uint32_t)(x >> 32);
     }
+}
+
+/* out = a * b * R^-1 mod m for a, b < m (each s limbs, zero-padded),
+ * constant-time: the final subtraction is masked, not branched.
+ * out may alias a or b. */
+static void mont_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b,
+                         const uint32_t *m, size_t s, uint32_t minv)
+{
+    uint32_t t[BN_MAX_LIMBS + 2];
+    cios_core(t, a, b, m, s, minv);
 
     /* Final conditional subtraction, branch-free:
      * u = t - m over s+1 limbs; keep u iff no borrow (t >= m). */
@@ -71,6 +81,41 @@ static void mont_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b,
     uint32_t keep_u = (uint32_t)0 - (uint32_t)(1u - borrow);
     for (size_t j = 0; j < s; j++)
         out[j] = (u[j] & keep_u) | (t[j] & ~keep_u);
+}
+
+/* Same product, but with the textbook data-dependent final step:
+ *     if (t >= m) t -= m;      <- the "extra reduction"
+ * INTENTIONALLY LEAKY: the branch (and the extra subtraction it guards)
+ * makes the running time depend on the operands. Used only by the
+ * deliberately vulnerable bn_modexp(); see bn_internal.h. Returns 1 if the
+ * extra reduction was performed. out may alias a or b. */
+int bn_mont_mul_leaky_raw(uint32_t *out, const uint32_t *a, const uint32_t *b,
+                          const uint32_t *m, size_t s, uint32_t minv)
+{
+    uint32_t t[BN_MAX_LIMBS + 2];
+    cios_core(t, a, b, m, s, minv);
+
+    int ge = t[s] != 0;
+    if (!ge) {
+        ge = 1; /* equal counts as >= */
+        for (size_t j = s; j-- > 0;) {
+            if (t[j] != m[j]) {
+                ge = t[j] > m[j];
+                break;
+            }
+        }
+    }
+    if (ge) {
+        uint64_t borrow = 0;
+        for (size_t j = 0; j < s; j++) {
+            uint64_t d = (uint64_t)t[j] - m[j] - borrow;
+            t[j] = (uint32_t)d;
+            borrow = (d >> 32) & 1u;
+        }
+    }
+    for (size_t j = 0; j < s; j++)
+        out[j] = t[j];
+    return ge;
 }
 
 /* Copy a (which must be < m, hence at most s limbs) into a zero-padded
@@ -107,7 +152,8 @@ static void cswap(uint32_t *x, uint32_t *y, size_t s, uint32_t mask)
  *   minv = -m^-1 mod 2^32 by Newton iteration x <- x*(2 - m0*x) on the low
  *          limb: x0 = m0 is correct to 3 bits (m0^2 = 1 mod 8) and each
  *          step doubles the precision, so 4 steps give >= 32 bits.
- *   r2   = R^2 mod m, from R mod m followed by 32*s modular doublings. */
+ *   r2   = R^2 mod m: 2^(64*s) mod m directly when it fits in a bn_t,
+ *          otherwise R mod m followed by 32*s modular doublings. */
 int bn_mont_init(bn_mont_ctx *ctx, const bn_t *m)
 {
     if (!bn_is_odd(m) || m->n >= BN_MAX_LIMBS)
@@ -123,16 +169,22 @@ int bn_mont_init(bn_mont_ctx *ctx, const bn_t *m)
         x *= 2u - m0 * x;
     c.minv = (uint32_t)0 - x;
 
-    /* R mod m: 2^(32*s) has s+1 limbs, which fits since s < BN_MAX_LIMBS */
     bn_t t;
     bn_from_u64(&t, 1);
-    bn_shl(&t, &t, 32 * c.nlimbs);
-    bn_mod(&t, &t, m);
-    /* R^2 mod m = R * 2^(32*s) mod m by repeated doubling */
-    for (size_t i = 0; i < 32 * c.nlimbs; i++) {
-        bn_add(&t, &t, &t); /* t < m, so 2t fits in s+1 limbs */
-        if (bn_cmp(&t, m) >= 0)
-            bn_sub(&t, &t, m);
+    if (2 * c.nlimbs < BN_MAX_LIMBS) {
+        /* R^2 = 2^(64*s) has 2s+1 limbs and fits: reduce it directly */
+        bn_shl(&t, &t, 64 * c.nlimbs);
+        bn_mod(&t, &t, m);
+    } else {
+        /* R mod m (s+1 limbs fits since s < BN_MAX_LIMBS), then
+         * R^2 mod m = R * 2^(32*s) mod m by 32*s modular doublings */
+        bn_shl(&t, &t, 32 * c.nlimbs);
+        bn_mod(&t, &t, m);
+        for (size_t i = 0; i < 32 * c.nlimbs; i++) {
+            bn_add(&t, &t, &t); /* t < m, so 2t fits in s+1 limbs */
+            if (bn_cmp(&t, m) >= 0)
+                bn_sub(&t, &t, m);
+        }
     }
     bn_copy(&c.r2, &t);
 

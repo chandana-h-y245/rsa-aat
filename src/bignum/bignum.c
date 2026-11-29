@@ -14,6 +14,7 @@
  * C11 + libc only. Limb arithmetic uses uint64_t intermediates.
  */
 #include "bignum.h"
+#include "bn_internal.h"
 
 #include <stdio.h>
 
@@ -641,30 +642,64 @@ void bn_iroot(bn_t *r, const bn_t *a, unsigned k)
 /* r = base^exp mod m.
  *
  * !!! INTENTIONALLY LEAKY — DO NOT USE FOR REAL KEYS !!!
- * Plain left-to-right square-and-multiply: one square per exponent bit,
- * plus a multiply ONLY when the bit is 1. Running time therefore depends
- * on the Hamming weight and bit pattern of exp (and the reductions depend
- * on the operand values). This is deliberate: it is the target of the
- * Kocher timing attack in src/attacks/timing.c. The countermeasure is
- * bn_modexp_ladder() in montgomery.c.
+ * Plain left-to-right square-and-multiply over Montgomery multiplication:
+ *   - one square per exponent bit, plus a multiply ONLY when the bit is 1
+ *     (time depends on the bit pattern / Hamming weight of exp), and
+ *   - every Montgomery product ends with a BRANCHING "extra reduction"
+ *     (if t >= m: t -= m), so the time of each operation depends on the
+ *     operand values.
+ * Together these are the classic leak exploited by Kocher (1996) and Dhem
+ * et al. (1998); src/attacks/timing.c recovers exp bit by bit from it. The
+ * countermeasure is bn_modexp_ladder() in montgomery.c.
  *
- * Products are formed with bn_mul, so m may be at most BN_MAX_LIMBS/2 = 68
- * limbs (2176 bits). m == 0 gives r = 0; m == 1 gives r = 0. */
+ * Odd m (every RSA modulus) up to BN_MAX_LIMBS-1 limbs uses the Montgomery
+ * path. Even m falls back to bn_mul + bn_mod, which needs m to be at most
+ * BN_MAX_LIMBS/2 = 68 limbs. m == 0 gives r = 0; m == 1 gives r = 0. */
 void bn_modexp(bn_t *r, const bn_t *base, const bn_t *exp, const bn_t *m)
 {
     bn_t acc, b;
+    bn_mont_ctx ctx;
+
     if (bn_is_zero(m)) {
         bn_zero(r);
         return;
     }
     bn_mod(&b, base, m);
+
+    if (bn_mont_init(&ctx, m) == 0) {
+        size_t s = ctx.nlimbs;
+        uint32_t x[BN_MAX_LIMBS] = {0}, a[BN_MAX_LIMBS] = {0};
+        uint32_t r2[BN_MAX_LIMBS] = {0}, one[BN_MAX_LIMBS] = {0};
+        for (size_t i = 0; i < b.n; i++)
+            x[i] = b.limb[i];
+        for (size_t i = 0; i < ctx.r2.n; i++)
+            r2[i] = ctx.r2.limb[i];
+        one[0] = 1;
+
+        bn_mont_mul_leaky_raw(x, x, r2, m->limb, s, ctx.minv);   /* base*R mod m */
+        bn_mont_mul_leaky_raw(a, one, r2, m->limb, s, ctx.minv); /* 1*R mod m    */
+        for (size_t i = bn_bits(exp); i-- > 0;) {
+            bn_mont_mul_leaky_raw(a, a, a, m->limb, s, ctx.minv);
+            if (bn_test_bit(exp, i)) /* data-dependent branch: the leak */
+                bn_mont_mul_leaky_raw(a, a, x, m->limb, s, ctx.minv);
+        }
+        bn_mont_mul_leaky_raw(a, a, one, m->limb, s, ctx.minv); /* out of Montgomery form */
+
+        for (size_t i = 0; i < s; i++)
+            acc.limb[i] = a[i];
+        acc.n = s;
+        bn_norm(&acc);
+        bn_copy(r, &acc);
+        return;
+    }
+
+    /* even modulus: plain multiply + Knuth D reduction */
     bn_from_u64(&acc, 1);
     bn_mod(&acc, &acc, m); /* 1 mod m (0 when m == 1) */
-
     for (size_t i = bn_bits(exp); i-- > 0;) {
         bn_mul(&acc, &acc, &acc);
         bn_mod(&acc, &acc, m);
-        if (bn_test_bit(exp, i)) { /* data-dependent branch: the leak */
+        if (bn_test_bit(exp, i)) {
             bn_mul(&acc, &acc, &b);
             bn_mod(&acc, &acc, m);
         }
