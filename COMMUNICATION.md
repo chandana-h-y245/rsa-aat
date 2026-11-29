@@ -5,27 +5,27 @@ open questions. Add to it when you merge something others depend on. Newest stat
 
 ---
 
-## Status — 2026-11-29 (after `kushal/padding`, **PR open → main**)
+## Status — 2026-11-29 (after PRs #8–#10)
 
 | Module | Owner | State |
 |---|---|---|
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
-| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho on `chandana/direct-factoring` |
-| `src/rsa/rsa.c` | Kushal | **PR open** (`kushal/padding`): encrypt, all 5 decrypt modes, padding — CI ✅ green |
-| `src/attacks/protocol.c` | Kushal | Not started (next: `kushal/protocol-attacks` from `main`) |
-| `src/attacks/wiener.c` | Prathvin | Not started |
-| `src/rsa/keycheck.c` | Prathvin | Not started |
-| `tests/test_main.c` | Prathvin | Needs `test_padding`, `test_hastad`, `test_common_modulus` from Kushal (PRs coming) |
+| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho **merged** (PR #7) |
+| `src/rsa/rsa.c` | Kushal | **Merged** (PR #8): encrypt, all 5 decrypt modes, padding |
+| `src/attacks/protocol.c` | Kushal | Implemented on `kushal/protocol-attacks`; tests + PR pending |
+| `src/attacks/wiener.c` | Prathvin | **Merged** (PR #9) |
+| `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10) |
+| `tests/test_main.c` | Prathvin | `test_key_check` + hardened checks added; still needs `test_padding`, `test_hastad`, `test_common_modulus` (Kushal), `test_timing` (Yashas), `test_pollard_rho` |
 
-`make test` on `kushal/padding` (c865fb4): **1003 passed, 0 failed, 1 pending** (only `atk_wiener`, Prathvin's).
+`make test` on `main` after PR #8: **1013 passed, 0 failed, 0 pending**.
 
 - All 20 round-trip tests PASS (m = 0, 1, n − 1, 0xC0FFEE × 5 modes, 512 / 1024 / 2048 bits).
 - 772 C checks, 0 failures; 46 results match Python `pow()`.
 - `RSA_DEC_LADDER_BLIND` is **done** in `rsa.c` (Yashas: no need to implement blinding separately).
 - Corrupted CRT key → wrong output leaks a prime factor; `RSA_DEC_CRT_VERIFY` correctly refuses to output it.
-- The Wiener test is still pending on `atk_wiener` (Prathvin).
+- Wiener and the key checker are in, so nothing is pending any more.
 
 Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
 git checkout -b <name>/<task>`).
@@ -343,6 +343,17 @@ same return codes and the same iteration counts, so a C result can be compared d
   number field sieve)" — README change needs team agreement.
 - All three handle even N (returns the factor 2).
 
+## Wiener's attack (`atk_wiener`) — Prathvin
+
+- `atk_wiener(&d_out, &pub, &stats)`: returns 1 when d is recovered (d < N^(1/4)/3), `0` when the continued-fraction expansion of e/N finishes without finding d (e.g., hardened keys), and -1 on invalid input (NULL pointers or zero `n` / `e`).
+- Fills `stats->iterations` (convergents tested) and `stats->seconds` when `stats != NULL`.
+- Python reference: `python3 ref/wiener.py <n> <e>` (also supports `--selftest` and `--demo`).
+
+## Weak-key checker (`rsa_key_check`) — Prathvin
+
+- `rsa_key_check(&key, report, cap)`: returns a bitmask of detected vulnerabilities (`RSA_WEAK_SMALL_N`, `RSA_WEAK_SMALL_D`, `RSA_WEAK_CLOSE_PQ`, `RSA_WEAK_SMOOTH_PM1`, `RSA_WEAK_SMALL_E`) and writes a human-readable line per weakness (or "no weaknesses found") into `report` without exceeding `cap`.
+- Python reference: `python3 ref/keycheck.py --selftest` (also supports `--demo`).
+
 ---
 
 ## Decisions log
@@ -357,3 +368,7 @@ same return codes and the same iteration counts, so a C result can be compared d
 - 2026-11-29: `atk_pollard_rho` added to `include/attacks.h` for the README's "direct
   factoring" row, which had no function. New prototype only; no existing signature changed.
   Needs the team's confirmation (frozen-interface rule). (Chandana)
+- 2026-11-29: `COMMUNICATION.md` on `main` had been saved from Windows with the wrong encoding
+  (garbled "—", "−", "Σ", "φ") and PowerShell had eaten the backticks in the Wiener / key-checker
+  sections. Repaired while merging PR #8. **Windows users: edit this file in VS Code / an editor,
+  not with PowerShell `Set-Content` / `echo`, and save as UTF-8.** (Chandana)
