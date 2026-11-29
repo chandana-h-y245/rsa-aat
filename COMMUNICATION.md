@@ -12,7 +12,7 @@ open questions. Add to it when you merge something others depend on. Newest stat
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
-| `src/attacks/factoring.c` | Chandana | **Merged** (PR #4) |
+| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho on `chandana/direct-factoring` |
 | `src/rsa/rsa.c` | Kushal | Not started: **now the main blocker** |
 | `src/attacks/protocol.c` | Kushal | Not started |
 | `src/attacks/wiener.c` | Prathvin | Not started |
@@ -186,9 +186,11 @@ Return the bitmask of everything detected and write one line per problem (or
    (see "Python references" below).
 2. Hardened-key failure checks for Fermat and Pollard: done by Prathvin in `test_main.c`
    (above); the behaviour is already verified (hardened keys return 0).
-3. Proposed: the **direct factoring** attack (README row "key size 256–512 bits"; nothing we
-   have factors an ordinary key, so a general method such as Pollard's rho is needed).
-   To be confirmed at the next call.
+3. [x] **Direct factoring**: `atk_pollard_rho` (Brent's Pollard rho) + `ref/pollard_rho.py`.
+   **This adds one new prototype to the frozen `include/attacks.h`** (nothing existing
+   changed). Please confirm at the next call. Test for `tests/test_main.c` (Prathvin): a
+   64-bit `rsa_keygen` key is factored (≈ 0.01 s); a 512-bit key returns 0 with
+   `max_iter = 100000` (≈ 0.07 s).
 4. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
    fails, for every row of the table), once `rsa.c` and the remaining attacks are in.
 
@@ -202,6 +204,7 @@ same return codes and the same iteration counts, so a C result can be compared d
 | `ref/miller_rabin.py` | `rsa_is_probable_prime` | `python3 ref/miller_rabin.py 561 0x7fffffff` |
 | `ref/fermat.py` | `atk_fermat` | `python3 ref/fermat.py 0x<n> [max_iter]`, `--demo` |
 | `ref/pollard_pm1.py` | `atk_pollard_pm1` | `python3 ref/pollard_pm1.py 0x<n> [bound]`, `--demo` |
+| `ref/pollard_rho.py` | `atk_pollard_rho` | `python3 ref/pollard_rho.py 0x<n> [max_iter]`, `--demo` |
 
 - Every file has `--selftest`. `--demo` shows a weak key being factored and an ordinary key
   surviving; it is a quick way to explain the attack in the report or to the faculty.
@@ -288,7 +291,7 @@ same return codes and the same iteration counts, so a C result can be compared d
   failure; `rounds <= 0` means 40. It uses the leaky `bn_modexp`, so prime generation is not
   timing-safe (acceptable for this project, noted in the code).
 
-## Factoring attacks (`atk_fermat`, `atk_pollard_pm1`) — Chandana
+## Factoring attacks (`atk_fermat`, `atk_pollard_pm1`, `atk_pollard_rho`) — Chandana
 
 - Both return 1 = factored, 0 = not found, -1 = bad input, and fill `stats`
   (`iterations`, `seconds`) when it is not NULL.
@@ -301,7 +304,25 @@ same return codes and the same iteration counts, so a C result can be compared d
   with B = 10⁵ factors in ≈ 0.12 s; a hardened key returns 0 after ≈ 0.19 s.
   It only finds p if p − 1 is B-**power**smooth (every prime power in p − 1 is ≤ B), which
   is what keygen's weak mode produces.
-- Both also handle even N (returns the factor 2).
+- `atk_pollard_rho(&p, &n, max_iter, &st)`: **direct factoring** of an ordinary key (no
+  special weakness needed). Brent's variant of Pollard's rho; cost ≈ √p steps for the
+  smaller prime p, so it depends on key size only. `iterations` = polynomial steps; returns
+  0 for a prime N or when `max_iter` runs out. Measured on `rsa_keygen` keys:
+
+  | Key size | Time (C) |
+  |---|---|
+  | 64-bit | ≈ 0.02 s |
+  | 80-bit | ≈ 0.2 s |
+  | 96-bit | ≈ 3 s |
+  | 112-bit | ≈ 63 s |
+
+  Every +16 bits ≈ 16× more work, so 128 bits ≈ 15–20 min and real sizes are out of reach.
+  **Demo:** factor 64-, 80- and 96-bit keys live and show the growth; a 2048-bit key with
+  `max_iter = 10⁵` returns 0 after ≈ 1 s (10⁶ steps take ≈ 10 s at 2048 bits). Note: the README row says "256–512 bits"; Pollard's rho cannot
+  factor those (512-bit RSA needs the number field sieve and large computing resources).
+  Suggest rewording that row to "small keys (≤ 100 bits here; 512-bit keys fall to the
+  number field sieve)" — README change needs team agreement.
+- All three handle even N (returns the factor 2).
 
 ---
 
@@ -314,3 +335,6 @@ same return codes and the same iteration counts, so a C result can be compared d
   key checker instead. (Chandana)
 - 2026-11-29: Proposed process for `tests/test_main.c`: module owners add their own test
   function by PR; Prathvin merges. To be confirmed at the next call.
+- 2026-11-29: `atk_pollard_rho` added to `include/attacks.h` for the README's "direct
+  factoring" row, which had no function. New prototype only; no existing signature changed.
+  Needs the team's confirmation (frozen-interface rule). (Chandana)
