@@ -1,4 +1,4 @@
-﻿/* wiener.c -- OWNER: Prathvin
+/* wiener.c -- OWNER: Prathvin
  * Wiener's continued-fraction attack against small RSA private exponents (d < N^(1/4)/3). */
 #include "attacks.h"
 #include <time.h>
