@@ -139,11 +139,148 @@ int atk_fermat(bn_t *p, bn_t *q, const bn_t *n, uint64_t max_iter, atk_stats *st
 /* Pollard p - 1                                                        */
 /* ------------------------------------------------------------------ */
 
+#define PM1_MAX_BOUND (1u << 24) /* sieve memory: one byte per integer */
+#define PM1_BATCH 128            /* prime powers between gcd checks     */
+
+/* g = gcd(a - 1, n); classify: 1 = proper factor, 0 = trivial (1),
+ * 2 = everything (n). */
+static int pm1_check(bn_t *g, const bn_t *a, const bn_t *n)
+{
+    bn_t one, am1;
+    bn_from_u64(&one, 1);
+    if (bn_is_zero(a))
+        bn_sub(&am1, n, &one); /* a = 0 can only happen if gcd(base, n) > 1 */
+    else
+        bn_sub(&am1, a, &one);
+    bn_gcd(g, &am1, n);
+    if (bn_cmp(g, &one) == 0)
+        return 0;
+    return bn_cmp(g, n) == 0 ? 2 : 1;
+}
+
+/* Pollard's p - 1 (stage 1). For a prime p | N, if p - 1 divides
+ *   M = prod over primes l <= B of l^floor(log_l B)
+ * then a^M = 1 (mod p) by Fermat's little theorem, so gcd(a^M - 1, N) is
+ * divisible by p. a^M is built one prime power at a time, with a gcd
+ * check every PM1_BATCH prime powers. If a check returns N itself (q - 1
+ * also became fully covered in the same batch), the batch is replayed from
+ * the last checkpoint one prime at a time, then one factor l at a time;
+ * if even that hits N, the next base (2, 3, 5, 7, 11) is tried.
+ *
+ * On success (returns 1) *p is a nontrivial factor of N (not necessarily
+ * the smaller one). Returns 0 if no factor was found with this bound,
+ * -1 if N < 4, bound < 2, bound > 2^24, or memory runs out. An even N
+ * gives *p = 2. stats->iterations counts modular exponentiations by a
+ * prime power (including replays). */
 int atk_pollard_pm1(bn_t *p, const bn_t *n, uint32_t bound, atk_stats *stats)
 {
-    (void)p;
-    (void)n;
-    (void)bound;
-    (void)stats;
-    return -1; /* TODO: not implemented */
+    double t_start = now_seconds();
+    uint64_t iters = 0;
+    int ret = -1;
+    unsigned char *comp = NULL;
+    uint32_t *primes = NULL;
+    size_t np = 0;
+    bn_t four, g;
+
+    if (!p || !n)
+        return -1;
+    bn_from_u64(&four, 4);
+    if (bn_cmp(n, &four) < 0 || bound < 2 || bound > PM1_MAX_BOUND)
+        goto out;
+    if (!bn_is_odd(n)) {
+        bn_from_u64(p, 2);
+        ret = 1;
+        goto out;
+    }
+
+    /* primes <= bound */
+    comp = calloc((size_t)bound + 1, 1);
+    if (!comp)
+        goto out;
+    for (uint64_t i = 2; i <= bound; i++)
+        if (!comp[i]) {
+            np++;
+            for (uint64_t j = i * i; j <= bound; j += i)
+                comp[j] = 1;
+        }
+    primes = malloc(np * sizeof *primes);
+    if (!primes)
+        goto out;
+    np = 0;
+    for (uint32_t i = 2; i <= bound && i != 0; i++)
+        if (!comp[i])
+            primes[np++] = i;
+
+    static const uint32_t bases[] = {2, 3, 5, 7, 11};
+    ret = 0;
+    for (size_t bi = 0; bi < sizeof bases / sizeof bases[0]; bi++) {
+        bn_t a, saved, e;
+        bn_from_u64(&a, bases[bi]);
+        bn_mod(&a, &a, n);
+        /* the base itself may share a factor with n */
+        bn_gcd(&g, &a, n);
+        if (!bn_is_zero(&a) && bn_cmp(&g, n) != 0 && !(g.n == 1 && g.limb[0] == 1)) {
+            bn_copy(p, &g);
+            ret = 1;
+            goto out;
+        }
+        bn_copy(&saved, &a);
+        size_t saved_i = 0;
+        int hit_n = 0;
+
+        for (size_t i = 0; i < np; i++) {
+            uint64_t pk = primes[i];
+            while (pk * primes[i] <= bound)
+                pk *= primes[i];
+            bn_from_u64(&e, pk);
+            bn_modexp(&a, &a, &e, n);
+            iters++;
+
+            if ((i + 1) % PM1_BATCH != 0 && i + 1 != np)
+                continue;
+            int c = pm1_check(&g, &a, n);
+            if (c == 1) {
+                bn_copy(p, &g);
+                ret = 1;
+                goto out;
+            }
+            if (c == 0) {
+                bn_copy(&saved, &a);
+                saved_i = i + 1;
+                continue;
+            }
+
+            /* c == 2: replay the batch from the checkpoint, finely */
+            bn_copy(&a, &saved);
+            for (size_t k = saved_i; k <= i; k++) {
+                bn_from_u64(&e, primes[k]);
+                uint64_t pw = primes[k];
+                for (;;) { /* l, l^2, ... up to the prime power used above */
+                    bn_modexp(&a, &a, &e, n);
+                    iters++;
+                    c = pm1_check(&g, &a, n);
+                    if (c == 1) {
+                        bn_copy(p, &g);
+                        ret = 1;
+                        goto out;
+                    }
+                    if (c == 2 || pw * primes[k] > bound)
+                        break;
+                    pw *= primes[k];
+                }
+                if (c == 2)
+                    break;
+            }
+            hit_n = 1; /* p-1 and q-1 covered by the same prime power */
+            break;
+        }
+        if (!hit_n)
+            break; /* the whole bound gave gcd 1: a new base will not help */
+    }
+
+out:
+    fill_stats(stats, iters, t_start);
+    free(comp);
+    free(primes);
+    return ret;
 }
