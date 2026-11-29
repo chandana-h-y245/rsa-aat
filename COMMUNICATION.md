@@ -1,31 +1,31 @@
-﻿# Team communication
+# Team communication
 
 Notes that everyone needs to know: status, how to use each other's modules, decisions and
 open questions. Add to it when you merge something others depend on. Newest status first.
 
 ---
 
-## Status â€” 2026-11-29 (after PR #4)
+## Status — 2026-11-29 (after PRs #8–#10)
 
 | Module | Owner | State |
 |---|---|---|
 | `src/bignum/*` | Yashas | **Merged** (PR #1) |
 | `src/attacks/timing.c` | Yashas | **Merged** (PR #2) |
 | `src/keygen/keygen.c` | Chandana | **Merged** (PR #3) |
-| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p âˆ’ 1 **merged** (PR #4); Pollard's rho on `chandana/direct-factoring` |
-| `src/rsa/rsa.c` | Kushal | Not started: **now the main blocker** |
-| `src/attacks/protocol.c` | Kushal | Not started |
-| `src/attacks/wiener.c` | Prathvin | **Implemented** (`prathvin/wiener`) |
-| `src/rsa/keycheck.c` | Prathvin | **Implemented** (`prathvin/keycheck`) |
-| `tests/test_main.c` | Prathvin | **Updated** (`test_key_check` + hardened checks added) |
+| `src/attacks/factoring.c` | Chandana | Fermat, Pollard p − 1 **merged** (PR #4); Pollard's rho **merged** (PR #7) |
+| `src/rsa/rsa.c` | Kushal | **Merged** (PR #8): encrypt, all 5 decrypt modes, padding |
+| `src/attacks/protocol.c` | Kushal | Implemented on `kushal/protocol-attacks`; tests + PR pending |
+| `src/attacks/wiener.c` | Prathvin | **Merged** (PR #9) |
+| `src/rsa/keycheck.c` | Prathvin | **Merged** (PR #10) |
+| `tests/test_main.c` | Prathvin | `test_key_check` + hardened checks added; still needs `test_padding`, `test_hastad`, `test_common_modulus` (Kushal), `test_timing` (Yashas), `test_pollard_rho` |
 
-`make test` on `main`: **983 passed, 0 failed, 21 pending**.
+`make test` on `main` after PR #8: **1013 passed, 0 failed, 0 pending**.
 
-- The 20 round-trip tests are pending on `rsa_encrypt_raw` / `rsa_decrypt_raw` (Kushal).
-- The Wiener test is pending on `atk_wiener` (Prathvin).
-- Fermat and Pollard p âˆ’ 1 tests pass.
-- "encrypt rejects m >= n" passes only because the `rsa_encrypt_raw` stub returns -1 for
-  everything. It becomes a real check once encryption is implemented.
+- All 20 round-trip tests PASS (m = 0, 1, n − 1, 0xC0FFEE × 5 modes, 512 / 1024 / 2048 bits).
+- 772 C checks, 0 failures; 46 results match Python `pow()`.
+- `RSA_DEC_LADDER_BLIND` is **done** in `rsa.c` (Yashas: no need to implement blinding separately).
+- Corrupted CRT key → wrong output leaks a prime factor; `RSA_DEC_CRT_VERIFY` correctly refuses to output it.
+- Wiener and the key checker are in, so nothing is pending any more.
 
 Everything you need is on `main`: **branch from `main`** (`git checkout main && git pull &&
 git checkout -b <name>/<task>`).
@@ -53,31 +53,50 @@ comments. Keep each test fast: the whole suite should stay under ~10 s in CI.
 
 ---
 
-## Next steps â€” Kushal (`src/rsa/rsa.c`, `src/attacks/protocol.c`)
+## Next steps — Kushal (`src/rsa/rsa.c`, `src/attacks/protocol.c`)
 
-Highest priority: decryption unblocks 20 tests and every benchmark.
+### ✅ Done (on `kushal/padding`)
 
-### 1. `rsa_encrypt_raw(c, m, pub)`
-- Return -1 if `m >= n` (`bn_cmp(m, &pub->n) >= 0`).
-- `bn_modexp(c, m, &pub->e, &pub->n)`; return 0. (The exponent is public, so the leaky
-  `bn_modexp` is fine here.)
+- `rsa_encrypt_raw`: returns -1 if `m >= n`, otherwise `bn_modexp(c, m, e, n)`.
+- `rsa_decrypt_raw` — all 5 modes:
+  - `RSA_DEC_PLAIN`: `bn_modexp(m, c, d, n)` — deliberately leaky (timing-attack target).
+  - `RSA_DEC_CRT`: Garner's formula. `m1 = c^dp mod p`, `m2 = c^dq mod q`. Safe subtraction: `diff = (m1 - (m2 mod p) + p) mod p`, `h = qinv * diff mod p`, `m = m2 + h*q`.
+  - `RSA_DEC_CRT_VERIFY`: CRT then re-encrypt; return -1 (and suppress output) if `m^e mod n ≠ c` (Bellcore).
+  - `RSA_DEC_LADDER`: `bn_mont_init`, then `bn_modexp_ladder(m, c, d, bn_bits(n), ctx)`.
+  - `RSA_DEC_LADDER_BLIND`: draw `r ∈ [2, n)` with `gcd(r, n) = 1`; `c' = c * r^e mod n`; ladder-decrypt; `m = m' * r^-1 mod n`.
+- `rsa_pad` / `rsa_unpad`: verified in C and Python. 501 C checks, 0 failures.
+- `ref/padding.py`: Python reference + Håstad with/without padding demo.
 
-### 2. `rsa_decrypt_raw(m, c, key, mode)`
-Return -1 if `c >= n` or the mode is unknown. Then:
+### How to use `src/rsa/rsa.c` (for teammates)
 
-| Mode | How |
-|---|---|
-| `RSA_DEC_PLAIN` | `bn_modexp(m, c, &key->d, &key->n)`. This is the leaky one that the timing attack targets. |
-| `RSA_DEC_CRT` | `m1 = c^dp mod p`, `m2 = c^dq mod q` (`bn_modexp`). Garner: `h = qinv * (m1 - m2) mod p`, then `m = m2 + h * q`. Keygen stores **p > q** and `qinv = qâ»Â¹ mod p`. `bn_sub` fails if `m1 < m2`, so compute `(m1 + p - (m2 mod p)) mod p` instead. |
-| `RSA_DEC_CRT_VERIFY` | Do the CRT decryption, then check `m^e mod n == c`. If not, return **-1** and do not output m (Bellcore fault-attack defence: a faulty CRT result leaks a factor). |
-| `RSA_DEC_LADDER` | `bn_mont_init(&ctx, &key->n)`, then `bn_modexp_ladder(m, c, &key->d, bn_bits(&key->n), &ctx)`. Always pass the **modulus** bit length, not `bn_bits(d)`. |
-| `RSA_DEC_LADDER_BLIND` | Pick random `r` in `[2, n)` with `gcd(r, n) = 1` (`bn_rand_range`, `bn_gcd`). `c' = c * r^e mod n`, `m' = ladder(c')`, `m = m' * râ»Â¹ mod n` (`bn_modinv`). Coordinate with Yashas, who owns the blinding countermeasure. |
+```c
+rsa_priv key;  rsa_pub pub;
+rsa_keygen_cfg cfg = { .bits = 512, .e = 65537, .hardened = 1 };
+rsa_keygen(&key, &cfg);
+rsa_pub_from_priv(&pub, &key);
 
-- Products: `bn_mul` then `bn_mod`. Two n-sized numbers fit for n â‰¤ 2176 bits.
-- Check: the 20 round-trip tests (m = 0, 1, n âˆ’ 1, 0xC0FFEE Ã— 5 modes) must pass, and all five
-  modes must give the same m for random c at 512, 1024 and 2048 bits.
+bn_t m, c, out;
+bn_from_u64(&m, 0xC0FFEE);
+rsa_encrypt_raw(&c, &m, &pub);                   /* c = m^e mod n */
+rsa_decrypt_raw(&out, &c, &key, RSA_DEC_CRT);    /* 0 ok, -1 on error */
+/* bn_cmp(&out, &m) == 0 */
 
-### 3. `rsa_pad` / `rsa_unpad` (simplified PKCS#1 v1.5 type 2)
+/* Padding: mod_bytes = (bn_bits(&key.n) + 7) / 8 */
+size_t kb = (key.bits + 7) / 8;
+bn_t em;  uint8_t buf[256];  size_t len;
+rsa_pad(&em, (uint8_t*)"hello", 5, kb);
+rsa_encrypt_raw(&c, &em, &pub);
+rsa_decrypt_raw(&em, &c, &key, RSA_DEC_CRT);
+rsa_unpad(buf, &len, sizeof buf, &em, kb);
+```
+
+### Still pending
+
+- `atk_hastad` and `atk_common_modulus` in `src/attacks/protocol.c`.
+- Padding C test function (PR that only adds `test_padding` to `tests/test_main.c` — tell Prathvin).
+- `test_hastad` / `test_common_modulus` after `protocol.c` is done.
+
+### 3. `rsa_pad` / `rsa_unpad` ✅ (simplified PKCS#1 v1.5 type 2)
 - Layout of `mod_bytes` bytes: `00 02 PS 00 msg`, PS = random **nonzero** bytes,
   `len(PS) = mod_bytes - 3 - len >= 8` (else return -1). `mod_bytes = (bn_bits(&n) + 7) / 8`.
 - Random bytes: `bn_rand_bits(&t, 8*k, 0, 0)` + `bn_to_bytes(&t, buf, k)`, then redraw any zero
@@ -91,10 +110,10 @@ Return -1 if `c >= n` or the mode is unknown. Then:
 
 ### 4. `atk_hastad(m, c[3], n[3], stats)` (e = 3, same m, three moduli)
 - Return -1 if any two moduli are not coprime (`bn_gcd`).
-- CRT: `N = n0 n1 n2`; for each i, `Ni = N / ni`, `yi = Niâ»Â¹ mod ni` (`bn_modinv`);
-  `x = Î£ ci * yi * Ni mod N`. **Size:** reduce `ci * yi mod ni` *before* multiplying by `Ni`,
+- CRT: `N = n0 n1 n2`; for each i, `Ni = N / ni`, `yi = Ni⁻¹ mod ni` (`bn_modinv`);
+  `x = Σ ci * yi * Ni mod N`. **Size:** reduce `ci * yi mod ni` *before* multiplying by `Ni`,
   so the largest intermediate is about 3 moduli long.
-- `m = bn_iroot(x, 3)`; return 1 if `mÂ³ == x`, else 0.
+- `m = bn_iroot(x, 3)`; return 1 if `m³ == x`, else 0.
 - Demo keys: `rsa_keygen` with `{ .bits = 512, .e = 3 }` three times (not hardened; keygen
   makes sure 3 is invertible). Moduli up to ~1450 bits only (4352-bit capacity), so use 512
   or 1024.
@@ -105,7 +124,7 @@ Return -1 if `c >= n` or the mode is unknown. Then:
 ### 5. `atk_common_modulus(m, c1, c2, n, e1, e2, stats)`
 - `bn_egcd(&g, &a, &a_neg, &b, &b_neg, e1, e2)`; return 0 if `g != 1`.
 - `m = c1^a * c2^b mod n`. A negative coefficient means using the inverse: if `a_neg`,
-  replace `c1` by `c1â»Â¹ mod n` (`bn_modinv`) and use `|a|`; same for b. (If the inverse does
+  replace `c1` by `c1⁻¹ mod n` (`bn_modinv`) and use `|a|`; same for b. (If the inverse does
   not exist, gcd(c, n) is a factor of n.)
 - Demo keys: `rsa_keygen(&k1, { .bits = 512, .e = 65537 })`, then
   `rsa_keygen_shared_modulus(&k2, &k1, 65539)`. Do not use e = 3 here (see keygen notes).
@@ -117,18 +136,18 @@ Return -1 if `c >= n` or the mode is unknown. Then:
 
 ---
 
-## Next steps â€” Prathvin (`src/attacks/wiener.c`, `src/rsa/keycheck.c`, `tests/`)
+## Next steps — Prathvin (`src/attacks/wiener.c`, `src/rsa/keycheck.c`, `tests/`)
 
 ### 1. `atk_wiener(d_out, pub, stats)`
 - Continued-fraction expansion of `e / N` with `bn_divmod` (quotient qi, then swap). Keep the
   convergents `ki / di` with `h(i) = qi * h(i-1) + h(i-2)` (numerators k, start 0, 1) and the
   same for denominators d (start 1, 0).
 - For each convergent with `k != 0`: if `(e*d - 1) mod k == 0`, set `phi = (e*d - 1) / k`,
-  `s = N - phi + 1` (skip if `bn_sub` fails), `disc = sÂ² - 4N` (skip if negative). If `disc`
+  `s = N - phi + 1` (skip if `bn_sub` fails), `disc = s² - 4N` (skip if negative). If `disc`
   is a perfect square (`bn_isqrt` and square it back), d is found: copy it, return 1.
-- Keygen computes **d = eâ»Â¹ mod Ï†(N)**, so `e*d - k*Ï† = 1` holds exactly as Wiener assumes.
+- Keygen computes **d = e⁻¹ mod φ(N)**, so `e*d - k*φ = 1` holds exactly as Wiener assumes.
 - `stats->iterations` = convergents tried. Return 0 when the expansion ends without success
-  (hardened keys have d > âˆšN).
+  (hardened keys have d > √N).
 - Check: `weak_small_d` keys at 512/1024 bits recover `d == key.d`; hardened keys return 0.
 
 ### 2. `rsa_key_check(key, report, cap)`
@@ -139,8 +158,8 @@ Return the bitmask of everything detected and write one line per problem (or
 |---|---|
 | `RSA_WEAK_SMALL_N` | `key->bits < 2048` |
 | `RSA_WEAK_SMALL_D` | `d <= isqrt(N)` (the README rule d > N^(1/2); this also covers Wiener's N^(1/4)/3) |
-| `RSA_WEAK_CLOSE_PQ` | `abs(p âˆ’ q) <= 2^(bits/2 âˆ’ 100)` |
-| `RSA_WEAK_SMOOTH_PM1` | trial-divide p âˆ’ 1 and q âˆ’ 1 by the primes â‰¤ 10â¶; flag if what is left is 1 (fully smooth) |
+| `RSA_WEAK_CLOSE_PQ` | `abs(p − q) <= 2^(bits/2 − 100)` |
+| `RSA_WEAK_SMOOTH_PM1` | trial-divide p − 1 and q − 1 by the primes ≤ 10⁶; flag if what is left is 1 (fully smooth) |
 | `RSA_WEAK_SMALL_E` | `e < 65537` |
 
 - Check: every keygen weak mode sets its flag; a hardened 2048-bit key returns 0; a hardened
@@ -150,14 +169,14 @@ Return the bitmask of everything detected and write one line per problem (or
 - `test_key_check` as above.
 - Hardened-key checks for the attacks (README: every attack breaks the weak key and **fails on
   the hardened one**): add to `test_wiener` (already there), `test_fermat`
-  (`atk_fermat(&p, &q, &hard.n, 1000000, &st) == 0`, â‰ˆ 0.1 s) and `test_pollard`
-  (`atk_pollard_pm1(&p, &hard.n, 100000, &st) == 0`, â‰ˆ 0.2 s). Use
+  (`atk_fermat(&p, &q, &hard.n, 1000000, &st) == 0`, ≈ 0.1 s) and `test_pollard`
+  (`atk_pollard_pm1(&p, &hard.n, 100000, &st) == 0`, ≈ 0.2 s). Use
   `{ .bits = 512, .e = 65537, .hardened = 1 }`.
 - Review and merge the test PRs from Kushal and Yashas.
 
 ---
 
-## Next steps â€” Yashas (`tests` for timing, blinding)
+## Next steps — Yashas (`tests` for timing, blinding)
 
 ### 1. `test_timing` (PR touching only this function in `tests/test_main.c`)
 - Key: `rsa_keygen(&k, { .bits = 64, .e = 65537 })`. Oracle context = the key; oracle =
@@ -180,7 +199,7 @@ Return the bitmask of everything detected and write one line per problem (or
 
 ---
 
-## Next steps â€” Chandana
+## Next steps — Chandana
 
 1. [x] Python references `ref/miller_rabin.py`, `ref/fermat.py`, `ref/pollard_pm1.py`
    (see "Python references" below).
@@ -189,12 +208,12 @@ Return the bitmask of everything detected and write one line per problem (or
 3. [x] **Direct factoring**: `atk_pollard_rho` (Brent's Pollard rho) + `ref/pollard_rho.py`.
    **This adds one new prototype to the frozen `include/attacks.h`** (nothing existing
    changed). Please confirm at the next call. Test for `tests/test_main.c` (Prathvin): a
-   64-bit `rsa_keygen` key is factored (â‰ˆ 0.01 s); a 512-bit key returns 0 with
-   `max_iter = 100000` (â‰ˆ 0.07 s).
-4. Proposed: the **demo program** (README: weak key â†’ encrypt â†’ break â†’ hardened key â†’ attack
+   64-bit `rsa_keygen` key is factored (≈ 0.01 s); a 512-bit key returns 0 with
+   `max_iter = 100000` (≈ 0.07 s).
+4. Proposed: the **demo program** (README: weak key → encrypt → break → hardened key → attack
    fails, for every row of the table), once `rsa.c` and the remaining attacks are in.
 
-### Python references (`ref/`) â€” how to use them
+### Python references (`ref/`) — how to use them
 
 Standard library only, Python 3. Each file mirrors its C function step for step, with the
 same return codes and the same iteration counts, so a C result can be compared directly.
@@ -208,8 +227,8 @@ same return codes and the same iteration counts, so a C result can be compared d
 
 - Every file has `--selftest`. `--demo` shows a weak key being factored and an ordinary key
   surviving; it is a quick way to explain the attack in the report or to the faculty.
-- Checked against the C code: Millerâ€“Rabin agrees on 4,235 numbers; Fermat on 450 cases and
-  Pollard p âˆ’ 1 on 55 cases agree exactly, including factors and iteration counts.
+- Checked against the C code: Miller–Rabin agrees on 4,235 numbers; Fermat on 450 cases and
+  Pollard p − 1 on 55 cases agree exactly, including factors and iteration counts.
 - Write yours the same way (`ref/wiener.py`, `ref/hastad.py`, ...): same steps and return
   values as your C function, a `--selftest`, and a `--demo` if it helps the presentation.
 
@@ -223,16 +242,16 @@ same return codes and the same iteration counts, so a C result can be compared d
 - **Second executable:** the Makefile builds every `src/*/*.c` into the test binary, so a demo
   or benchmark `main()` cannot live in `src/`. Proposal: `demo/` and `bench/` folders with
   their own `make demo` / `make bench` targets (Makefile change needs team agreement).
-- **Reviews:** PRs #1â€“#4 were merged without a GitHub review. CONTRIBUTING says one teammate
+- **Reviews:** PRs #1–#4 were merged without a GitHub review. CONTRIBUTING says one teammate
   reviews each PR. Decide whether to keep that rule (and record reviews from now on) or update
   CONTRIBUTING.
 
 ---
 
-## Using the bignum library (`include/bignum.h`) â€” Yashas
+## Using the bignum library (`include/bignum.h`) — Yashas
 
-- Capacity is 136 Ã— 32-bit limbs = **4352 bits**. `bn_mul` is exact only if the two inputs
-  together fit (â‰¤ 136 limbs); larger results are silently truncated, as are `bn_add`,
+- Capacity is 136 × 32-bit limbs = **4352 bits**. `bn_mul` is exact only if the two inputs
+  together fit (≤ 136 limbs); larger results are silently truncated, as are `bn_add`,
   `bn_shl` and `bn_from_bytes`.
 - Every function allows the output to alias an input (`bn_mul(&a, &a, &a)` is fine).
 - `bn_sub` returns -1 and leaves `r` untouched if `a < b`. Check it.
@@ -240,8 +259,8 @@ same return codes and the same iteration counts, so a C result can be compared d
 - `bn_egcd` returns the signs separately: `g = a*x + b*y` with `x_neg` / `y_neg` = 1 meaning
   negative. Apply them when combining (common-modulus attack).
 - `bn_modinv` returns -1 if no inverse exists; result is in `[0, m)`.
-- `bn_iroot(r, a, k)` is an exact floor root. For **HÃ¥stad with e = 3** the CRT value is about
-  3Ã— the modulus size and must fit in 4352 bits, so demo it with **moduli up to ~1450 bits**
+- `bn_iroot(r, a, k)` is an exact floor root. For **Håstad with e = 3** the CRT value is about
+  3× the modulus size and must fit in 4352 bits, so demo it with **moduli up to ~1450 bits**
   (512 or 1024 is fine, 2048 is not).
 - `bn_modexp` is **deliberately leaky** (square-and-multiply over Montgomery multiplication
   with a branching extra reduction). Use it for RSA_DEC_PLAIN only. It supports odd moduli up
@@ -253,7 +272,7 @@ same return codes and the same iteration counts, so a C result can be compared d
 - `bn_rand_bits(a, bits, set_top, set_odd)` and `bn_rand_range(a, lo, hi)` (`lo <= a < hi`)
   read `/dev/urandom`.
 
-## Timing attack (`atk_timing`) â€” Yashas
+## Timing attack (`atk_timing`) — Yashas
 
 - `key_bits` must be the **exact bit length of d**.
 - Practical only at reduced sizes: measured 64-bit modulus, 5000 samples: 8/8 keys recovered
@@ -262,82 +281,81 @@ same return codes and the same iteration counts, so a C result can be compared d
 - The oracle should time one decryption and return elapsed nanoseconds; the attack queries
   each ciphertext 5 times and keeps the minimum.
 
-## Key generation (`include/rsa.h`, keygen part) â€” Chandana
+## Key generation (`include/rsa.h`, keygen part) — Chandana
 
 - `rsa_keygen` returns 0 on success, -1 on bad configuration.
-- Key size: **32â€“4096 bits** accepted (intended range 256â€“2048); `n` always has exactly
+- Key size: **32–4096 bits** accepted (intended range 256–2048); `n` always has exactly
   `cfg.bits` bits. Small sizes are allowed on purpose (timing-attack test).
-- `cfg.e`: odd, â‰¥ 3. `0` means 65537, except with `weak_small_d`, where 0 is required and e
+- `cfg.e`: odd, ≥ 3. `0` means 65537, except with `weak_small_d`, where 0 is required and e
   is derived from the small d (`weak_small_d` with a non-zero e is rejected).
-- **d = eâ»Â¹ mod Ï†(N)** (not Î»). Wiener's attack can assume `eÂ·d âˆ’ kÂ·Ï†(N) = 1`.
-- Stored with **p > q**; `qinv = qâ»Â¹ mod p`, `dp = d mod (pâˆ’1)`, `dq = d mod (qâˆ’1)`.
+- **d = e⁻¹ mod φ(N)** (not λ). Wiener's attack can assume `e·d − k·φ(N) = 1`.
+- Stored with **p > q**; `qinv = q⁻¹ mod p`, `dp = d mod (p−1)`, `dq = d mod (q−1)`.
 - Weak modes (can be combined):
 
   | Flag | Construction | Breaks with |
   |---|---|---|
   | `weak_small_d` | d < N^(1/4)/3 | Wiener |
-  | `weak_close_pq` | q = next prime after p (\|p âˆ’ q\| â‰ˆ ln p) | Fermat in < 10 steps |
-  | `weak_smooth_pm1` | p âˆ’ 1 = 2 Ã— distinct primes â‰¤ `smooth_bound` (0 â†’ 100 000, max 2Â²â´) | Pollard p âˆ’ 1 with bound B = `smooth_bound` |
+  | `weak_close_pq` | q = next prime after p (\|p − q\| ≈ ln p) | Fermat in < 10 steps |
+  | `weak_smooth_pm1` | p − 1 = 2 × distinct primes ≤ `smooth_bound` (0 → 100 000, max 2²⁴) | Pollard p − 1 with bound B = `smooth_bound` |
 
 - `hardened = 1`: ignores all weak flags, **rejects e < 65537** (returns -1), builds each prime
-  as p = 2kr + 1 with a large prime r (p âˆ’ 1 not smooth), and keeps the key only if
-  |p âˆ’ q| > 2^(bits/2 âˆ’ 100) and d > âˆšN. It does **not** enforce key size (the round-trip
+  as p = 2kr + 1 with a large prime r (p − 1 not smooth), and keeps the key only if
+  |p − q| > 2^(bits/2 − 100) and d > √N. It does **not** enforce key size (the round-trip
   test uses a 512-bit hardened key); flagging small N is `rsa_key_check`'s job.
-- Speed: 512-bit â‰ˆ 7 ms, 2048-bit â‰ˆ 0.4â€“0.8 s, smooth-p âˆ’ 1 keys â‰ˆ 0.1 s.
+- Speed: 512-bit ≈ 7 ms, 2048-bit ≈ 0.4–0.8 s, smooth-p − 1 keys ≈ 0.1 s.
 - `rsa_keygen_shared_modulus(&k2, &k1, e2)`: same N, new e. Fails (-1) if e2 is not coprime to
-  Ï†(N). **Common-modulus demo:** use e.g. e1 = 65537, e2 = 65539. e = 3 usually fails
-  because 3 divides p âˆ’ 1 or q âˆ’ 1 of a key generated for 65537.
+  φ(N). **Common-modulus demo:** use e.g. e1 = 65537, e2 = 65539. e = 3 usually fails
+  because 3 divides p − 1 or q − 1 of a key generated for 65537.
 - `rsa_is_probable_prime(n, rounds)`: 1 = probably prime, 0 = composite, -1 = randomness
   failure; `rounds <= 0` means 40. It uses the leaky `bn_modexp`, so prime generation is not
   timing-safe (acceptable for this project, noted in the code).
 
-## Factoring attacks (`atk_fermat`, `atk_pollard_pm1`, `atk_pollard_rho`) â€” Chandana
+## Factoring attacks (`atk_fermat`, `atk_pollard_pm1`, `atk_pollard_rho`) — Chandana
 
 - Both return 1 = factored, 0 = not found, -1 = bad input, and fill `stats`
   (`iterations`, `seconds`) when it is not NULL.
 - `atk_fermat(&p, &q, &n, max_iter, &st)`: on success `p >= q`, `p * q == n`.
   `iterations` = values of a tried. A `weak_close_pq` key factors in 1 step (even at 2048
-  bits); a hardened 512-bit key survives 10â¶ steps in â‰ˆ 0.1 s. Returns 0 for a prime N.
-- `atk_pollard_pm1(&p, &n, B, &st)`: stage 1 only, B â‰¤ 2Â²â´. On success `p` is *a*
+  bits); a hardened 512-bit key survives 10⁶ steps in ≈ 0.1 s. Returns 0 for a prime N.
+- `atk_pollard_pm1(&p, &n, B, &st)`: stage 1 only, B ≤ 2²⁴. On success `p` is *a*
   nontrivial factor (could be either prime). `iterations` = modular exponentiations by a
   prime power. Use the same B as the key's `smooth_bound`: a 512-bit `weak_smooth_pm1` key
-  with B = 10âµ factors in â‰ˆ 0.12 s; a hardened key returns 0 after â‰ˆ 0.19 s.
-  It only finds p if p âˆ’ 1 is B-**power**smooth (every prime power in p âˆ’ 1 is â‰¤ B), which
+  with B = 10⁵ factors in ≈ 0.12 s; a hardened key returns 0 after ≈ 0.19 s.
+  It only finds p if p − 1 is B-**power**smooth (every prime power in p − 1 is ≤ B), which
   is what keygen's weak mode produces.
 - `atk_pollard_rho(&p, &n, max_iter, &st)`: **direct factoring** of an ordinary key (no
-  special weakness needed). Brent's variant of Pollard's rho; cost â‰ˆ âˆšp steps for the
+  special weakness needed). Brent's variant of Pollard's rho; cost ≈ √p steps for the
   smaller prime p, so it depends on key size only. `iterations` = polynomial steps; returns
   0 for a prime N or when `max_iter` runs out. Measured on `rsa_keygen` keys:
 
   | Key size | Time (C) |
   |---|---|
-  | 64-bit | â‰ˆ 0.02 s |
-  | 80-bit | â‰ˆ 0.2 s |
-  | 96-bit | â‰ˆ 3 s |
-  | 112-bit | â‰ˆ 63 s |
+  | 64-bit | ≈ 0.02 s |
+  | 80-bit | ≈ 0.2 s |
+  | 96-bit | ≈ 3 s |
+  | 112-bit | ≈ 63 s |
 
-  Every +16 bits â‰ˆ 16Ã— more work, so 128 bits â‰ˆ 15â€“20 min and real sizes are out of reach.
+  Every +16 bits ≈ 16× more work, so 128 bits ≈ 15–20 min and real sizes are out of reach.
   **Demo:** factor 64-, 80- and 96-bit keys live and show the growth; a 2048-bit key with
-  `max_iter = 10âµ` returns 0 after â‰ˆ 1 s (10â¶ steps take â‰ˆ 10 s at 2048 bits). Note: the README row says "256â€“512 bits"; Pollard's rho cannot
+  `max_iter = 10⁵` returns 0 after ≈ 1 s (10⁶ steps take ≈ 10 s at 2048 bits). Note: the README row says "256–512 bits"; Pollard's rho cannot
   factor those (512-bit RSA needs the number field sieve and large computing resources).
-  Suggest rewording that row to "small keys (â‰¤ 100 bits here; 512-bit keys fall to the
-  number field sieve)" â€” README change needs team agreement.
+  Suggest rewording that row to "small keys (≤ 100 bits here; 512-bit keys fall to the
+  number field sieve)" — README change needs team agreement.
 - All three handle even N (returns the factor 2).
+
+## Wiener's attack (`atk_wiener`) — Prathvin
+
+- `atk_wiener(&d_out, &pub, &stats)`: returns 1 when d is recovered (d < N^(1/4)/3), `0` when the continued-fraction expansion of e/N finishes without finding d (e.g., hardened keys), and -1 on invalid input (NULL pointers or zero `n` / `e`).
+- Fills `stats->iterations` (convergents tested) and `stats->seconds` when `stats != NULL`.
+- Python reference: `python3 ref/wiener.py <n> <e>` (also supports `--selftest` and `--demo`).
+
+## Weak-key checker (`rsa_key_check`) — Prathvin
+
+- `rsa_key_check(&key, report, cap)`: returns a bitmask of detected vulnerabilities (`RSA_WEAK_SMALL_N`, `RSA_WEAK_SMALL_D`, `RSA_WEAK_CLOSE_PQ`, `RSA_WEAK_SMOOTH_PM1`, `RSA_WEAK_SMALL_E`) and writes a human-readable line per weakness (or "no weaknesses found") into `report` without exceeding `cap`.
+- Python reference: `python3 ref/keycheck.py --selftest` (also supports `--demo`).
 
 ---
 
-
-## Wiener's attack (tk_wiener) — Prathvin
-
-- tk_wiener(&d_out, &pub, &stats): returns 1 when d is recovered (d < N^(1/4)/3),   when the continued-fraction expansion of e/N finishes without finding d (e.g., hardened keys), and -1 on invalid input (NULL pointers or zero 
-/e).
-- Fills stats->iterations (convergents tested) and stats->seconds when stats != NULL.
-- Python reference: python3 ref/wiener.py <n> <e> (also supports --selftest and --demo).
-
-## Weak-key checker (sa_key_check) — Prathvin
-
-- sa_key_check(&key, report, cap): returns a bitmask of detected vulnerabilities (RSA_WEAK_SMALL_N, RSA_WEAK_SMALL_D, RSA_WEAK_CLOSE_PQ, RSA_WEAK_SMOOTH_PM1, RSA_WEAK_SMALL_E) and writes a human-readable line per weakness (or "no weaknesses found") into eport without exceeding cap.
-- Python reference: python3 ref/keycheck.py --selftest (also supports --demo).
 ## Decisions log
 
 - 2026-11-29: `bn_modexp` reimplemented over Montgomery multiplication with a branching extra
@@ -350,5 +368,7 @@ same return codes and the same iteration counts, so a C result can be compared d
 - 2026-11-29: `atk_pollard_rho` added to `include/attacks.h` for the README's "direct
   factoring" row, which had no function. New prototype only; no existing signature changed.
   Needs the team's confirmation (frozen-interface rule). (Chandana)
-
-
+- 2026-11-29: `COMMUNICATION.md` on `main` had been saved from Windows with the wrong encoding
+  (garbled "—", "−", "Σ", "φ") and PowerShell had eaten the backticks in the Wiener / key-checker
+  sections. Repaired while merging PR #8. **Windows users: edit this file in VS Code / an editor,
+  not with PowerShell `Set-Content` / `echo`, and save as UTF-8.** (Chandana)
